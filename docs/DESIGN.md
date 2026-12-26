@@ -343,7 +343,7 @@ The manifest comes first, from `url`, then each `fallback`, then Blossom (step 4
 
 1. a `part` tag for D;
 2. the `github` release: `GET https://api.github.com/repos/<owner>/<repo>/releases/tags/<tag>`, once per mod and unauthenticated (as in 6); the asset whose `digest` is `sha256:<D>`, from its `browser_download_url`;
-3. `base` followed by the part's `path` (`data` parts) or `name` (`lua` and `module` parts), with every byte outside `A-Z a-z 0-9 - . _ ~ /` percent-encoded;
+3. `base` followed by the part's `path` (`data` parts) or `name` (`lua`, `shader` and `module` parts), with every byte outside `A-Z a-z 0-9 - . _ ~ /` percent-encoded;
 4. Blossom: `GET <server>/<D>` on each server of the author's kind 10063 list (BUD-03), then on each of the player's `blossom_servers` (1).
 
 When the `github` release has a file `parts.zip` and at least half of the mod's parts, and more than one, are missing, that is downloaded first, whatever the order above. It holds the parts by their `path` or `name`, as they lie in the mod's folder, or in one folder around them. Each file is kept only when its digest is that of a part of that name, so an archive can leave parts out and can't bring a wrong one; the parts it doesn't bring, and all of them when it can't be read or is too large, come as above. When a part has no source of its own, the archives not read yet are the last resort. At most 512 MB is read out of an archive, and 4 files of one name. A lobby up to 0.3.1 doesn't look for it, so a mod's parts should be there one by one too.

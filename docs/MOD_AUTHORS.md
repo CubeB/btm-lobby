@@ -12,7 +12,7 @@ Keep each mod in its own folder, with the manifest and every file it names:
 my-mod/
   mod.json
   README.md             optional: its "readme"
-  main.lua              a lua or module part: its "name"
+  main.lua              a lua, shader or module part: its "name"
   units/ARMCOM.FBI      a data part: its "path"
 ```
 
@@ -21,6 +21,7 @@ my-mod/
 - Say what the mod does in `description`, in one line of up to 500 characters. **btm 0.2.0 refuses a mod with this key**; later versions take it. To support 0.2.0, leave it out and type the description when you publish.
 - Explain the mod in a README, in Markdown, and name it in `mod.json`: `"readme": "README.md"`. The path is relative to `mod.json`. The lobby publishes the whole text, up to 32 KiB, and players read it in the lobby. It has no digest, so you can correct it later without a new version (step 6). The lobby shows no images and no HTML, and opens only full `https://` or `http://` links. **btm 0.2.0 refuses a mod with this key**, as with `description`. To support 0.2.0, leave it out; the mod then has no README in the lobby.
 - List in `requires` the btm interfaces you use, such as `{"hooks": 1, "lua": 1}`. A btm without them then says what is missing.
+- A mod with shaders needs btm 0.5.0, and `"shaders": 1` in `requires`. They run only for players who turned on **GPU renderer** and **Mod shaders** in btm's settings, so say so in the description.
 - Include only files you may share. Don't include the game's own files.
 
 ## 2. Keep git from changing your files

@@ -193,7 +193,9 @@ fn is_original(url: &Url) -> bool {
 fn file_name(part: &Part) -> &str {
     match &part.kind {
         PartKind::Data { path, .. } => path,
-        PartKind::Lua { name, .. } | PartKind::Module { name, .. } => name,
+        PartKind::Lua { name, .. } | PartKind::Shader { name } | PartKind::Module { name, .. } => {
+            name
+        }
     }
 }
 
