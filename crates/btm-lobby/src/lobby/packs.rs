@@ -308,7 +308,7 @@ pub(super) struct Packs {
     name: String,
     question: Option<Question>,
     /// The version each mod was installed as, or a loaded list names.
-    origins: Events,
+    pub(super) origins: Events,
     /// What the player plays alone now.
     playing: Option<Recent>,
     last: Option<Recent>,
@@ -930,6 +930,11 @@ impl Lobby {
     /// Whether the mods page lists packs.
     pub fn shows_packs(&self) -> bool {
         self.packs.shown
+    }
+
+    /// Has the mods page show mods.
+    pub(super) fn show_mods(&mut self) {
+        self.packs.shown = false;
     }
 
     pub fn pack_filter(&self) -> PackFilter {

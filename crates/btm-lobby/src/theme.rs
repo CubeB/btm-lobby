@@ -349,6 +349,16 @@ pub fn text_input<'a, M: Clone + 'a>(placeholder: &str, value: &str) -> TextInpu
         })
 }
 
+/// What is behind selected words, which keep the colour they have.
+pub fn selection(theme: &Theme) -> Color {
+    let p = theme.extended_palette();
+    // a light page takes more of the muted colour before it shows
+    let base = p.background.base;
+    let is_light = base.color.relative_luminance() > base.text.relative_luminance();
+    let by = if is_light { 0.3 } else { 0.2 };
+    mix(base.color, p.secondary.base.color, by)
+}
+
 pub fn pick_list<'a, T, L, V, M>(
     options: L,
     selected: Option<V>,
@@ -980,6 +990,27 @@ mod tests {
                     let c = tag.relative_contrast(light);
                     assert!(c >= 3.0, "a tag in {theme}: {c:.2}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn selected_words_are_readable_and_stand_out() {
+        for w in &WORLDS {
+            for theme in themes(w) {
+                let p = theme.extended_palette();
+                let on = selection(&theme);
+                readable(&format!("text in {theme}"), p.background.base.text, on);
+                for (what, color) in [
+                    ("muted", p.secondary.base.color),
+                    ("bad", p.danger.base.color),
+                    ("a warning", p.warning.base.color),
+                ] {
+                    let c = color.relative_contrast(on);
+                    assert!(c >= 3.0, "{what} in {theme}: {c:.2}");
+                }
+                let c = on.relative_contrast(p.background.base.color);
+                assert!(c >= 1.3, "the selection in {theme}: {c:.2}");
             }
         }
     }

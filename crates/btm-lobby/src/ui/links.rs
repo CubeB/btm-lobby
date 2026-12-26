@@ -7,12 +7,13 @@ use iced::widget::{column, container, row, text};
 use iced::{Alignment, Element, Fill};
 
 use super::dialog;
+use super::selectable::selectable;
 use crate::theme::{self, GAP, NAME, PAD, button, gap, heading, quiet};
 
 pub fn modal(lobby: &Lobby) -> Option<Element<'_, Msg>> {
     let close = |label| quiet(label).on_press(Msg::Link(LinkMsg::Close));
     let address = |s: String| {
-        container(text(s).wrapping(Wrapping::Glyph))
+        container(selectable(text(s).wrapping(Wrapping::Glyph)))
             .padding(PAD)
             .width(Fill)
             .style(theme::note)

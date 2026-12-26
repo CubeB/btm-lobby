@@ -24,7 +24,7 @@ use lobby_net::{ModArg, ModSet};
 use url::Url;
 
 use super::readme::{Readme, ReadmeMsg};
-use super::{BtmChoice, Effect, GuestPhase, HostPhase, Lobby, Page, Session, Sub, send};
+use super::{BtmChoice, Effect, GuestPhase, HostPhase, Lobby, Page, Session, Sub, Tab, send};
 use crate::conflicts::{self, Conflict};
 use crate::fetch::{
     GithubLink, LinkedMod, ModFetch, Progress, PublishRequest, SourceLine, check_pinned,
@@ -76,6 +76,8 @@ pub enum ModEffect {
         authors: Vec<PublicKey>,
         everyone: bool,
     },
+    /// Asks the relays for every version of these mods; answered by `ModMsg::Updates`.
+    Updates(Vec<ModKey>),
     /// Asks the relays who published these; answered by `ModMsg::Found`.
     Find {
         digests: Vec<Digest>,
@@ -165,6 +167,8 @@ pub enum ModMsg {
     Show(ModFilter),
     /// Shows only the mods with this in their name or description.
     Search(String),
+    /// Opens the list at the installed mods, those with a newer version first.
+    ShowUpdates,
     /// Turns to a page of the list, counted from 0.
     Page(usize),
     Refresh,
@@ -235,6 +239,10 @@ pub enum ModMsg {
     Found {
         digests: Vec<Digest>,
         versions: Vec<ModVersion>,
+    },
+    Updates {
+        mods: Vec<ModKey>,
+        result: Result<(Vec<ModListing>, Vec<ModVersion>), String>,
     },
     LookedUp {
         token: u64,
@@ -563,7 +571,7 @@ pub struct RoomModRow {
 #[derive(Debug, Default)]
 pub(super) struct Mods {
     store: Option<PathBuf>,
-    installed: Vec<InstalledMod>,
+    pub(super) installed: Vec<InstalledMod>,
     commanders: HashMap<Digest, BTreeSet<String>>,
     /// Those that came through the download prompt.
     downloaded: HashSet<Digest>,
@@ -583,7 +591,7 @@ pub(super) struct Mods {
     /// The catalog query waited for; answers to older ones are dropped.
     fetching: Option<u64>,
     /// Who published a digest, for those asked about.
-    found: HashMap<Digest, Vec<ModVersion>>,
+    pub(super) found: HashMap<Digest, Vec<ModVersion>>,
     pub(super) prompt: Option<ModPrompt>,
     publish: Option<PublishForm>,
     /// The mod page open over the mods page.
@@ -729,14 +737,21 @@ impl Lobby {
     }
 
     /// Every mod version the lobby has heard of: from the list, the open profile and the relays'
-    /// answers about single digests.
+    /// answers about single digests and newer versions.
     pub(super) fn known_versions(&self) -> impl Iterator<Item = &ModVersion> {
         let profile = match self.profile().map(|p| &p.mods) {
             Some(Loaded::Ready((_, versions))) => &versions[..],
             _ => &[],
         };
         let found = self.mods.found.values().flatten();
-        self.mods.listed.iter().chain(profile).chain(found)
+        let newer = &self.updates.versions;
+        let all = self.mods.listed.iter().chain(profile);
+        all.chain(found).chain(newer)
+    }
+
+    /// Whether the store has been read since the start.
+    pub(super) fn has_scanned_mods(&self) -> bool {
+        self.mods.store.is_some()
     }
 
     /// A mod with the other versions of it the lobby knows its author published.
@@ -1013,7 +1028,14 @@ impl Lobby {
             ModFilter::All => {}
             ModFilter::Installed => {
                 rows.retain(|r| r.offer != Offer::Install);
-                rows.extend(self.unlisted_mods());
+                let unlisted = self.unlisted_mods().into_iter();
+                if self.can_edit_mods() {
+                    // the version that is here can go in the game
+                    rows.extend(unlisted);
+                } else {
+                    rows.extend(unlisted.map(|r| self.with_update(r)));
+                    rows.sort_by_key(|r| r.offer != Offer::Update);
+                }
             }
             ModFilter::Topic(t) => rows.retain(|r| r.topics.contains(&t)),
         }
@@ -1544,6 +1566,8 @@ impl Lobby {
 
     /// What to find out when the mods page opens.
     pub(super) fn refresh_mods(&mut self) -> Vec<Effect> {
+        // asked for once the store is read
+        self.restart_updates();
         let mut fx = vec![self.scan_mods()];
         fx.extend(self.fetch_catalog());
         fx.extend(self.fetch_packs());
@@ -1865,6 +1889,7 @@ impl Lobby {
                 self.mods.downloaded.insert(m.digest);
                 self.mods.installed.retain(|i| i.digest != m.digest);
                 self.mods.installed.push(m);
+                self.settle_updates();
                 ModState::Downloaded
             }
             Err(e) => ModState::Failed(e),
@@ -2067,6 +2092,13 @@ impl Lobby {
                 self.mods.search = v;
                 self.mods.page = 0;
             }
+            ModMsg::ShowUpdates => {
+                self.show_mods();
+                self.mods.filter = ModFilter::Installed;
+                self.mods.search.clear();
+                self.mods.page = 0;
+                return self.open_tab(Tab::Mods);
+            }
             ModMsg::Page(page) => self.mods.page = page,
             ModMsg::Everyone(on) => {
                 self.mods.everyone = on;
@@ -2231,6 +2263,7 @@ impl Lobby {
                 self.mods.downloaded = scan.downloaded;
                 self.mods.problem = None;
                 self.close_page_of_gone_mod();
+                self.settle_updates();
                 // an answer to a scan from before the banned units last changed
                 let bans = self.room_mods().and_then(|mods| mods.last());
                 let bans = bans.filter(|m| !m.bans.is_empty() && bans_as_said(m));
@@ -2240,11 +2273,15 @@ impl Lobby {
                 }
                 self.mods.fresh = true;
                 let mut fx = self.tell_mods_ready();
-                if self.can_edit_mods()
-                    || (self.page == Page::Mods && self.mods.filter == ModFilter::Installed)
+                let updates = self.ask_updates();
+                let finds = |e: &Effect| matches!(e, Effect::Mods(ModEffect::Find { .. }));
+                if !updates.iter().any(finds)
+                    && (self.can_edit_mods()
+                        || (self.page == Page::Mods && self.mods.filter == ModFilter::Installed))
                 {
                     fx.extend(self.find_installed());
                 }
+                fx.extend(updates);
                 return fx;
             }
             ModMsg::Scanned(Err(e)) => self.mods.problem = Some(e),
@@ -2278,10 +2315,13 @@ impl Lobby {
                     let of = versions.iter().filter(|v| v.digest == d).cloned();
                     self.mods.found.insert(d, of.collect());
                 }
+                self.settle_updates();
                 let mut fx: Vec<Effect> = self.ask_missing_marks().into_iter().collect();
                 fx.extend(self.fetch_unknown_profiles(authors));
+                fx.extend(self.ask_updates());
                 return fx;
             }
+            ModMsg::Updates { mods, result } => return self.got_updates(mods, result),
             ModMsg::LookedUp { token, result } => return self.looked_up(token, result),
             ModMsg::Progress {
                 token,
