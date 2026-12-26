@@ -308,7 +308,7 @@ pub(super) struct Packs {
     name: String,
     question: Option<Question>,
     /// The version each mod was installed as, or a loaded list names.
-    pub(super) origins: Events,
+    origins: Events,
     /// What the player plays alone now.
     playing: Option<Recent>,
     last: Option<Recent>,

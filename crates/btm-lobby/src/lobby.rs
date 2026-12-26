@@ -2343,7 +2343,7 @@ impl Lobby {
                 fx.extend(self.ask_updates());
                 return fx;
             }
-            Msg::Follows(Err(e)) => return self.fail(&format!("Could not read your follows: {e}")),
+            Msg::Follows(Err(e)) => return self.follows_failed(&e.to_string()),
             Msg::Followers(Ok(mut keys)) => {
                 keys.retain(|pk| *pk != self.me);
                 let before = self.friends();

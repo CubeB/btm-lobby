@@ -153,6 +153,7 @@ fn kinds(fx: &[Effect]) -> Vec<&'static str> {
                 ModEffect::Scan(_) => "mods",
                 ModEffect::Catalog { .. } => "mod-catalog",
                 ModEffect::Find { .. } => "mod-find",
+                ModEffect::Publishers { .. } => "mod-publishers",
                 ModEffect::Updates(_) => "mod-updates",
                 ModEffect::LookUp { .. } => "mod-look-up",
                 ModEffect::Run { .. } => "mod-run",
@@ -8291,11 +8292,17 @@ fn history_of(of: &ModKey, listing: ModListing, versions: &[&ModVersion]) -> Msg
     })
 }
 
-fn found(m: &InstalledMod, versions: &[&ModVersion]) -> Msg {
-    Msg::Mods(ModMsg::Found {
+/// The answer about who publishes a mod, which is all the relays know or not.
+fn publishers(m: &InstalledMod, versions: &[&ModVersion], is_whole: bool) -> Msg {
+    let versions = versions.iter().map(|v| (*v).clone()).collect();
+    Msg::Mods(ModMsg::Publishers {
         digests: vec![m.digest],
-        versions: versions.iter().map(|v| (*v).clone()).collect(),
+        result: Ok((versions, is_whole)),
     })
+}
+
+fn found(m: &InstalledMod, versions: &[&ModVersion]) -> Msg {
+    publishers(m, versions, true)
 }
 
 /// The names and newer versions of the mods with an update.
@@ -8314,7 +8321,7 @@ fn a_newer_version_of_an_installed_mod_is_told_of() {
     let (listing, second) = published(&ann, &two, NOW - 5);
     assert!(updates_asked(&l.update(scanned(&[&one]))).is_empty());
     let fx = l.update(Msg::Follows(Ok(Vec::new())));
-    assert!(kinds(&fx).contains(&"mod-find"), "who publishes it");
+    assert!(kinds(&fx).contains(&"mod-publishers"), "who publishes it");
     let fx = l.update(found(&one, &[&first]));
     let [of] = &updates_asked(&fx)[..] else {
         panic!("{fx:?}")
@@ -8341,7 +8348,7 @@ fn a_newer_version_of_an_installed_mod_is_told_of() {
     // one that comes out while the lobby runs
     l.update(scanned(&[&one]));
     let fx = l.update(Msg::Tick(NOW + 2 * 60 * 60));
-    assert_eq!(updates_asked(&fx), [of.clone()]);
+    assert_eq!(updates_asked(&fx), std::slice::from_ref(of));
     let (listing, third) = published(&ann, &three, NOW + 9);
     let fx = l.update(history_of(of, listing.clone(), &[&third]));
     assert_eq!(notes(&fx), ["Keys has an update"]);
@@ -8412,4 +8419,163 @@ fn updates_are_asked_for_again_soon_after_no_relay_answered() {
     assert_eq!(l.notice(), None, "nobody asked for it");
     assert!(updates_asked(&l.update(Msg::Tick(NOW + 60))).is_empty());
     assert_eq!(updates_asked(&l.update(Msg::Tick(NOW + 5 * 60))).len(), 1);
+}
+
+#[test]
+fn a_lone_stranger_is_a_mods_publisher_only_by_the_word_of_every_relay() {
+    let (mut l, _) = ready("Me");
+    let (ann, eve) = (Identity::generate(), Identity::generate());
+    let one = a_mod("Keys", "1");
+    let (_, anns) = published(&ann, &one, NOW - 9);
+    let (_, eves) = published(&eve, &one, NOW - 8);
+    l.update(Msg::Follows(Ok(Vec::new())));
+    l.update(scanned(&[&one]));
+    let fx = l.update(publishers(&one, &[&eves], false));
+    assert!(updates_asked(&fx).is_empty(), "Ann's relay said nothing");
+    // nor by a later answer about the same mod, such as the download prompt's
+    let versions = vec![eves.clone()];
+    let digests = vec![one.digest];
+    let fx = l.update(Msg::Mods(ModMsg::Found { digests, versions }));
+    assert!(updates_asked(&fx).is_empty());
+
+    let fx = l.update(Msg::Tick(NOW + 5 * 60));
+    assert!(kinds(&fx).contains(&"mod-publishers"), "asked again");
+    let fx = l.update(publishers(&one, &[&anns, &eves], true));
+    assert!(updates_asked(&fx).is_empty());
+}
+
+#[test]
+fn a_pack_has_no_say_in_whose_updates_a_mod_gets() {
+    let (mut l, _) = ready("Me");
+    let (ann, eve) = (Identity::generate(), Identity::generate());
+    let one = a_mod("Keys", "1");
+    let (_, anns) = published(&ann, &one, NOW - 9);
+    let (_, eves) = published(&eve, &one, NOW - 8);
+    l.update(Msg::Follows(Ok(vec![ann.public_key()])));
+    l.update(scanned(&[&one]));
+    let mut p = Pack::named("P", vec![RoomMod::new(one.digest)], &[]).unwrap();
+    p.by = Some(eve.public_key());
+    p.events.insert(one.digest, eves.id);
+    does(&mut l, PackMsg::Installed(Box::new(p)));
+    let fx = l.update(found(&one, &[&anns, &eves]));
+    let asked = updates_asked(&fx);
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].author, ann.public_key());
+}
+
+#[test]
+fn who_publishes_a_mod_is_asked_until_it_is_known() {
+    let (mut l, _) = ready("Me");
+    let one = a_mod("Keys", "1");
+    let asks = |fx: Vec<Effect>| kinds(&fx).contains(&"mod-publishers");
+    l.update(Msg::Follows(Ok(Vec::new())));
+    assert!(asks(l.update(scanned(&[&one]))));
+    let failed = || {
+        Msg::Mods(ModMsg::Publishers {
+            digests: vec![one.digest],
+            result: Err("no relay answered".into()),
+        })
+    };
+    let minutes = |n: u64| Msg::Tick(NOW + n * 60);
+    l.update(failed());
+    assert!(!asks(l.update(minutes(4))));
+    assert!(asks(l.update(minutes(5))));
+    l.update(failed());
+    assert!(!asks(l.update(minutes(14))), "each time later");
+    assert!(asks(l.update(minutes(15))));
+    // nobody publishes it, until its author does
+    l.update(found(&one, &[]));
+    assert!(!asks(l.update(minutes(59))));
+    assert!(asks(l.update(minutes(60))));
+    let (_, first) = published(&Identity::generate(), &one, NOW);
+    assert_eq!(updates_asked(&l.update(found(&one, &[&first]))).len(), 1);
+}
+
+#[test]
+fn follows_that_couldnt_be_read_are_asked_for_again() {
+    let (mut l, _) = ready("Me");
+    l.update(Msg::Follows(Err("no relay answered".into())));
+    assert!(l.notice().unwrap().contains("Could not read your follows"));
+    l.update(Msg::DismissNotice);
+    assert!(kinds(&l.update(Msg::Tick(NOW + 60))).is_empty());
+    let fx = l.update(Msg::Tick(NOW + 5 * 60));
+    assert!(kinds(&fx).contains(&"follows"), "{fx:?}");
+    l.update(Msg::Follows(Err("no relay answered".into())));
+    assert_eq!(l.notice(), None, "told once");
+    let fx = l.update(Msg::Tick(NOW + 15 * 60));
+    assert!(kinds(&fx).contains(&"follows"), "{fx:?}");
+}
+
+/// A lobby that follows `ann`, who published the first of `mods` before the others, with `here`
+/// of them installed; and what it asked for.
+fn follows_ann(ann: &Identity, mods: &[(&InstalledMod, u64)], here: usize) -> (Lobby, ModKey) {
+    let (mut l, _) = ready("Me");
+    l.update(Msg::Follows(Ok(vec![ann.public_key()])));
+    let installed: Vec<&InstalledMod> = mods[..here].iter().map(|(m, _)| *m).collect();
+    l.update(scanned(&installed));
+    let versions = mods[..here].iter().map(|(m, at)| published(ann, m, *at).1);
+    let fx = l.update(Msg::Mods(ModMsg::Publishers {
+        digests: installed.iter().map(|m| m.digest).collect(),
+        result: Ok((versions.collect(), true)),
+    }));
+    let of = updates_asked(&fx).remove(0);
+    (l, of)
+}
+
+#[test]
+fn a_mod_far_out_of_date_has_an_update() {
+    let ann = Identity::generate();
+    let (one, nine) = (a_mod("Keys", "1"), a_mod("Keys", "9"));
+    let (mut l, of) = follows_ann(&ann, &[(&one, NOW - 99)], 1);
+    // the answer is cut off before the version that is here
+    let (listing, latest) = published(&ann, &nine, NOW);
+    l.update(history_of(&of, listing, &[&latest]));
+    assert_eq!(updates(&l), [("Keys", "9")]);
+}
+
+#[test]
+fn a_version_published_again_is_no_newer() {
+    let ann = Identity::generate();
+    let (one, two) = (a_mod("Keys", "1"), a_mod("Keys", "2"));
+    let (mut l, of) = follows_ann(&ann, &[(&two, NOW - 5)], 1);
+    let (_, first) = published(&ann, &one, NOW - 9);
+    let (_, second) = published(&ann, &two, NOW - 5);
+    let (listing, back) = published(&ann, &one, NOW);
+    l.update(history_of(&of, listing, &[&back, &second, &first]));
+    assert!(updates(&l).is_empty());
+}
+
+#[test]
+fn the_row_of_an_update_is_there_whatever_the_list_says() {
+    let ann = Identity::generate();
+    let [one, two, three] = ["1", "2", "3"].map(|v| a_mod("Keys", v));
+    let mods = [(&one, NOW - 9), (&two, NOW - 5)];
+    let (mut l, of) = follows_ann(&ann, &mods, 2);
+    // a list from before the newest came out
+    let token = catalog_of(&l.update(Msg::Tab(Tab::Mods)));
+    let (listing, second) = published(&ann, &two, NOW - 5);
+    l.update(Msg::Mods(ModMsg::Catalog {
+        token,
+        result: Ok((vec![listing], vec![second])),
+    }));
+    let (listing, third) = published(&ann, &three, NOW);
+    l.update(history_of(&of, listing, &[&third]));
+    l.update(Msg::Mods(ModMsg::ShowUpdates));
+    let rows = l.mod_rows();
+    let shown: Vec<_> = rows.iter().map(|r| (&r.offer, r.label.digest)).collect();
+    assert_eq!(shown, [(&Offer::Update, three.digest)]);
+    assert_eq!(l.uninstalls(&three.digest), 2, "both that are here");
+}
+
+#[test]
+fn the_updates_show_over_a_form_to_publish_a_mod() {
+    let (mut l, _) = ready("Me");
+    l.update(Msg::Tab(Tab::Mods));
+    l.update(Msg::Mods(ModMsg::OpenPublish));
+    l.update(Msg::Mods(ModMsg::PublishId("keys".into())));
+    l.update(Msg::Tab(Tab::Games));
+    l.update(Msg::Mods(ModMsg::ShowUpdates));
+    assert!(l.publish_form().is_none());
+    l.update(Msg::Mods(ModMsg::OpenPublish));
+    assert_eq!(l.publish_form().unwrap().mod_id, "keys", "nothing is lost");
 }

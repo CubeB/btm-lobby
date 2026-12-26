@@ -716,6 +716,15 @@ impl Services {
                 let msg = CommentMsg::Removed(id, remove.await);
                 mods(ModMsg::Comment(of, msg))
             }),
+            ModEffect::Publishers { digests, followed } => Box::pin(async move {
+                let look = async {
+                    let c = s.client().ok_or("not connected to a relay")?;
+                    let answer = c.mod_versions(&digests, &followed).await;
+                    answer.map_err(|e| e.to_string())
+                };
+                let result = look.await;
+                mods(ModMsg::Publishers { digests, result })
+            }),
             ModEffect::Updates(of) => Box::pin(async move {
                 let look = async {
                     let c = s.client().ok_or("not connected to a relay")?;

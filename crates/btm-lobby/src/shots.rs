@@ -1203,9 +1203,9 @@ fn outdated(names: &[&str]) -> Lobby {
         downloaded: Default::default(),
     }))));
     let first = versions.iter().filter(|v| v.version == "1.2");
-    let fx = l.update(Msg::Mods(ModMsg::Found {
+    let fx = l.update(Msg::Mods(ModMsg::Publishers {
         digests,
-        versions: first.cloned().collect(),
+        result: Ok((first.cloned().collect(), true)),
     }));
     let asked = fx.into_iter().find_map(|e| match e {
         Effect::Mods(ModEffect::Updates(of)) => Some(of),

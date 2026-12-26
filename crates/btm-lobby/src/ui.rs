@@ -2902,8 +2902,11 @@ fn row_publisher(lobby: &Lobby, r: &ModRow) -> Element<'static, Msg> {
 fn asked_to_uninstall(lobby: &Lobby, r: &ModRow) -> Option<Element<'static, Msg>> {
     let (d, again) = lobby.uninstalling()?;
     let this = d == r.label.digest || r.copies.contains(&d);
-    (this && !lobby.can_edit_mods())
-        .then(|| uninstall_question(lobby, row_title(lobby, r), r.copies.len(), again))
+    (this && !lobby.can_edit_mods()).then(|| {
+        // the row of a newer version doesn't say how many older ones are here
+        let copies = r.copies.len().max(lobby.uninstall_count());
+        uninstall_question(lobby, row_title(lobby, r), copies, again)
+    })
 }
 
 /// What the player can do with a mod: put it in the game they are setting up, or else install
@@ -2921,7 +2924,11 @@ fn mod_actions(lobby: &Lobby, r: &ModRow) -> Element<'static, Msg> {
             .into(),
     };
     let ask = (r.offer != Offer::Install).then(|| {
-        let label = if r.copies.len() > 1 {
+        let several = match r.copies.len() {
+            0 => lobby.uninstalls(&r.label.digest) > 1,
+            n => n > 1,
+        };
+        let label = if several {
             "Uninstall all"
         } else {
             "Uninstall"

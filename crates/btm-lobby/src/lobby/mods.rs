@@ -76,6 +76,12 @@ pub enum ModEffect {
         authors: Vec<PublicKey>,
         everyone: bool,
     },
+    /// Asks the relays who published these installed mods, and whether that is all they know;
+    /// answered by `ModMsg::Publishers`.
+    Publishers {
+        digests: Vec<Digest>,
+        followed: Vec<PublicKey>,
+    },
     /// Asks the relays for every version of these mods; answered by `ModMsg::Updates`.
     Updates(Vec<ModKey>),
     /// Asks the relays who published these; answered by `ModMsg::Found`.
@@ -239,6 +245,11 @@ pub enum ModMsg {
     Found {
         digests: Vec<Digest>,
         versions: Vec<ModVersion>,
+    },
+    Publishers {
+        digests: Vec<Digest>,
+        /// The versions, and whether every connected relay told all it knows.
+        result: Result<(Vec<ModVersion>, bool), String>,
     },
     Updates {
         mods: Vec<ModKey>,
@@ -591,9 +602,11 @@ pub(super) struct Mods {
     /// The catalog query waited for; answers to older ones are dropped.
     fetching: Option<u64>,
     /// Who published a digest, for those asked about.
-    pub(super) found: HashMap<Digest, Vec<ModVersion>>,
+    found: HashMap<Digest, Vec<ModVersion>>,
     pub(super) prompt: Option<ModPrompt>,
     publish: Option<PublishForm>,
+    /// The list shows in place of the form, which keeps what was typed.
+    publish_aside: bool,
     /// The mod page open over the mods page.
     pub(super) readme: Option<Readme>,
     drafts: HashMap<(Digest, String), String>,
@@ -790,6 +803,7 @@ impl Lobby {
         }
         let known: HashSet<Digest> = self.known_versions().map(|v| v.digest).collect();
         let mods = self.installed_mods().into_iter().map(|l| l.digest);
+        let mods = mods.filter(|d| !self.updates.is_asking(d));
         self.find(mods.filter(|d| !known.contains(d) && !self.mods.found.contains_key(d)))
     }
 
@@ -803,6 +817,11 @@ impl Lobby {
             all.all(|d| self.mods.found.contains_key(&d))
         };
         Some((d, (known || asked()).then_some(known)))
+    }
+
+    /// How many installed versions go when this mod is uninstalled.
+    pub fn uninstalls(&self, d: &Digest) -> usize {
+        self.to_uninstall(d).len()
     }
 
     /// How many installed mods would go with the one the player is asked about.
@@ -896,7 +915,8 @@ impl Lobby {
     }
 
     pub fn publish_form(&self) -> Option<&PublishForm> {
-        self.mods.publish.as_ref()
+        let form = self.mods.publish.as_ref();
+        form.filter(|_| !self.mods.publish_aside)
     }
 
     /// The player's mod that the form would update.
@@ -1028,13 +1048,10 @@ impl Lobby {
             ModFilter::All => {}
             ModFilter::Installed => {
                 rows.retain(|r| r.offer != Offer::Install);
-                let unlisted = self.unlisted_mods().into_iter();
-                if self.can_edit_mods() {
-                    // the version that is here can go in the game
-                    rows.extend(unlisted);
-                } else {
-                    rows.extend(unlisted.map(|r| self.with_update(r)));
-                    rows.sort_by_key(|r| r.offer != Offer::Update);
+                rows.extend(self.unlisted_mods());
+                // for a game it is the version that is here that counts
+                if !self.can_edit_mods() {
+                    rows = self.with_updates(rows);
                 }
             }
             ModFilter::Topic(t) => rows.retain(|r| r.topics.contains(&t)),
@@ -1828,6 +1845,24 @@ impl Lobby {
         self.mods.readme = None;
     }
 
+    /// The relays told who published these.
+    pub(super) fn found_versions(
+        &mut self,
+        digests: Vec<Digest>,
+        versions: Vec<ModVersion>,
+    ) -> Vec<Effect> {
+        let authors: Vec<PublicKey> = versions.iter().map(|v| v.author).collect();
+        for d in digests {
+            let of = versions.iter().filter(|v| v.digest == d).cloned();
+            self.mods.found.insert(d, of.collect());
+        }
+        self.settle_updates();
+        let mut fx: Vec<Effect> = self.ask_missing_marks().into_iter().collect();
+        fx.extend(self.fetch_unknown_profiles(authors));
+        fx.extend(self.ask_updates());
+        fx
+    }
+
     fn looked_up(&mut self, token: u64, result: Result<Vec<ModFetch>, String>) -> Vec<Effect> {
         let installed: HashSet<Digest> = self.mods.installed.iter().map(|m| m.digest).collect();
         let Some(p) = self.mods.prompt.as_mut().filter(|p| p.token == token) else {
@@ -2094,6 +2129,7 @@ impl Lobby {
             }
             ModMsg::ShowUpdates => {
                 self.show_mods();
+                self.mods.publish_aside = true;
                 self.mods.filter = ModFilter::Installed;
                 self.mods.search.clear();
                 self.mods.page = 0;
@@ -2177,6 +2213,7 @@ impl Lobby {
                 // a mod's page lies over the form
                 self.close_mod_page();
                 self.mods.publish.get_or_insert_with(PublishForm::new);
+                self.mods.publish_aside = false;
             }
             ModMsg::ClosePublish => self.mods.publish = None,
             ModMsg::PublishLink(v) => self.edit_publish(|f| {
@@ -2274,10 +2311,8 @@ impl Lobby {
                 self.mods.fresh = true;
                 let mut fx = self.tell_mods_ready();
                 let updates = self.ask_updates();
-                let finds = |e: &Effect| matches!(e, Effect::Mods(ModEffect::Find { .. }));
-                if !updates.iter().any(finds)
-                    && (self.can_edit_mods()
-                        || (self.page == Page::Mods && self.mods.filter == ModFilter::Installed))
+                if self.can_edit_mods()
+                    || (self.page == Page::Mods && self.mods.filter == ModFilter::Installed)
                 {
                     fx.extend(self.find_installed());
                 }
@@ -2309,18 +2344,8 @@ impl Lobby {
                     Err(e) => return self.fail(&format!("Could not list mods: {e}")),
                 }
             }
-            ModMsg::Found { digests, versions } => {
-                let authors: Vec<PublicKey> = versions.iter().map(|v| v.author).collect();
-                for d in digests {
-                    let of = versions.iter().filter(|v| v.digest == d).cloned();
-                    self.mods.found.insert(d, of.collect());
-                }
-                self.settle_updates();
-                let mut fx: Vec<Effect> = self.ask_missing_marks().into_iter().collect();
-                fx.extend(self.fetch_unknown_profiles(authors));
-                fx.extend(self.ask_updates());
-                return fx;
-            }
+            ModMsg::Found { digests, versions } => return self.found_versions(digests, versions),
+            ModMsg::Publishers { digests, result } => return self.got_publishers(digests, result),
             ModMsg::Updates { mods, result } => return self.got_updates(mods, result),
             ModMsg::LookedUp { token, result } => return self.looked_up(token, result),
             ModMsg::Progress {
