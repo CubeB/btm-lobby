@@ -170,6 +170,8 @@ pub enum Effect {
     SearchDisks,
     /// Asks a btm for its settings and reads their values; answered by `Msg::BtmSettings`.
     ReadBtmSettings(PathBuf),
+    /// Reads which settings keep btm from running mods' shaders; answered by `Msg::ShadersOff`.
+    ReadShadersOff,
     /// Changes values in btm's settings file; answered by `Msg::BtmSettingsSaved`.
     SaveBtmSettings(Vec<btm_config::Change>),
     Mods(ModEffect),
@@ -292,6 +294,8 @@ pub enum Msg {
     /// Puts one of btm's settings back to its default, not saved yet.
     ResetBtmSetting(String),
     SaveBtmSettings,
+    /// Turns on what btm runs mods' shaders with, and saves it.
+    TurnOnShaders,
     Mods(ModMsg),
     Packs(PackMsg),
     Profile(ProfileMsg),
@@ -402,6 +406,8 @@ pub enum Msg {
     GameDirsFound(Vec<PathBuf>),
     BtmSettings(Result<BtmSettings, String>),
     BtmSettingsSaved(Result<(), String>),
+    /// The keys of `btm_config::SHADER_SETTINGS` that are off.
+    ShadersOff(Vec<&'static str>),
     Releases(Result<Arc<Vec<Release>>, String>),
     Builds(Vec<Installed>),
     DownloadProgress {
@@ -897,6 +903,8 @@ pub struct Lobby {
     btm_changes: BTreeMap<String, Option<btm_config::Value>>,
     /// Those being saved now.
     btm_saving: Vec<btm_config::Change>,
+    /// The settings that keep btm from running mods' shaders; empty until the file is read.
+    shaders_off: Vec<&'static str>,
     own: Own,
     backup: Option<Backup>,
     link: Option<Link>,
@@ -967,6 +975,7 @@ impl Lobby {
             btm_settings: BtmSettingsState::NoBtm,
             btm_changes: BTreeMap::new(),
             btm_saving: Vec::new(),
+            shaders_off: Vec::new(),
             own: Own::default(),
             backup: None,
             link: None,
@@ -1929,6 +1938,7 @@ impl Lobby {
                 }
             }
             Msg::SaveBtmSettings => return self.save_btm_settings(),
+            Msg::TurnOnShaders => return self.turn_on_shaders(),
             Msg::Mods(m) => return self.update_mods(m),
             Msg::Packs(m) => return self.update_packs(m),
             Msg::Profile(m) => return self.update_profile(m),
@@ -2238,12 +2248,15 @@ impl Lobby {
                     }
                 }
                 self.notice = Some("btm's settings saved.".into());
-                return self.read_btm_settings();
+                let mut fx = self.read_btm_settings();
+                fx.push(Effect::ReadShadersOff);
+                return fx;
             }
             Msg::BtmSettingsSaved(Err(e)) => {
                 self.btm_saving.clear();
                 return self.fail(&format!("Could not save btm's settings: {e}"));
             }
+            Msg::ShadersOff(keys) => self.shaders_off = keys,
             Msg::Releases(result) => return self.releases_listed(result),
             Msg::Builds(list) => {
                 self.installed = list;
@@ -2628,6 +2641,20 @@ impl Lobby {
         vec![Effect::SaveBtmSettings(changes)]
     }
 
+    /// Whether the settings that keep mods' shaders from running can be turned on now.
+    pub fn can_turn_on_shaders(&self) -> bool {
+        !self.shaders_off.is_empty() && self.btm_saving.is_empty()
+    }
+
+    fn turn_on_shaders(&mut self) -> Vec<Effect> {
+        if !self.can_turn_on_shaders() {
+            return Vec::new();
+        }
+        let on = |key: &&str| (key.to_string(), Some(btm_config::Value::Bool(true)));
+        self.btm_saving = self.shaders_off.iter().map(on).collect();
+        vec![Effect::SaveBtmSettings(self.btm_saving.clone())]
+    }
+
     fn open_host_form(&mut self, single: bool) -> Vec<Effect> {
         if self.host_form.is_some() {
             return Vec::new();
@@ -2653,34 +2680,27 @@ impl Lobby {
         let mut fx = self.fill_local_path();
         fx.extend(self.fetch_releases());
         fx.push(self.scan_mods());
+        fx.push(Effect::ReadShadersOff);
         fx
     }
 
-    /// Gives the host form a build, unless the player picked one: the newest release offered, also
-    /// in place of an older one when GitHub's list comes in, else the last local build. For playing
-    /// alone it is the release last played alone on, else last hosted with, else as above, and it
-    /// stays. Returns whether the build is another one now.
+    /// Gives the form a build, unless the player picked one: the newest release offered, also in
+    /// place of an older one when GitHub's list comes in, else the last local build. Returns
+    /// whether the build is another one now.
     fn choose_default_btm(&mut self) -> bool {
         if self.host_downloading() {
             return false;
         }
-        let options = self.release_options();
         let newest = self.newest_release();
         let local = self.settings.local_btm.is_some();
         let Some(form) = &mut self.host_form else {
             return false;
         };
-        if form.btm.is_some() && (form.single || form.btm_picked) {
+        if form.btm.is_some() && form.btm_picked {
             return false;
         }
-        let last = self.settings.single_release.as_ref();
-        let last = last.or(self.settings.release.as_ref());
-        let pick = last
-            .filter(|id| form.single && options.iter().any(|o| o.id == **id))
-            .cloned()
-            .or_else(|| newest.map(|o| o.id));
-        let btm = match pick {
-            Some(id) => Some(BtmChoice::Release(id)),
+        let btm = match newest {
+            Some(o) => Some(BtmChoice::Release(o.id)),
             None if local => Some(BtmChoice::Local),
             None => None,
         };
@@ -2954,7 +2974,7 @@ impl Lobby {
             Ok(b) => b,
             Err(fx) => return fx,
         };
-        let mut fx = self.remember_build(&build, false);
+        let mut fx = self.remember_local(&build);
         let program = build.program.clone();
         let token = self.next_token();
         self.finding_newest = false;
@@ -3033,7 +3053,7 @@ impl Lobby {
             Ok(dir) => dir,
             Err(e) => return self.fail(&e.to_string()),
         };
-        let mut fx = self.remember_build(&build, true);
+        let mut fx = self.remember_local(&build);
         fx.push(Effect::StartSingle(SingleLaunch {
             btm: build.program,
             game_dir,
@@ -3079,20 +3099,14 @@ impl Lobby {
         Vec::new()
     }
 
-    /// Saves the build just used, to offer it first next time. A release played alone on is kept
-    /// apart, so that trying one doesn't change what the next room opens on.
-    fn remember_build(&mut self, build: &RoomBuild, single: bool) -> Vec<Effect> {
-        let mut s = self.settings.clone();
-        match &build.build {
-            Build::Release(id) if single => s.single_release = Some(id.clone()),
-            Build::Release(id) => s.release = Some(id.clone()),
-            Build::Local(_) => s.local_btm = Some(build.program.clone()),
-        }
-        if s == self.settings {
+    /// Saves the path of the local build just used, to fill it in next time.
+    fn remember_local(&mut self, build: &RoomBuild) -> Vec<Effect> {
+        let program = Some(&build.program);
+        if matches!(build.build, Build::Release(_)) || self.settings.local_btm.as_ref() == program {
             return Vec::new();
         }
-        self.settings = s.clone();
-        vec![Effect::SaveSettings(s)]
+        self.settings.local_btm = program.cloned();
+        vec![Effect::SaveSettings(self.settings.clone())]
     }
 
     fn joinable(&mut self, game: &str, host: PublicKey) -> Result<Listing, Vec<Effect>> {
@@ -3173,7 +3187,7 @@ impl Lobby {
             build: Build::Local(mine),
             program,
         };
-        let mut fx = self.remember_build(&build, false);
+        let mut fx = self.remember_local(&build);
         fx.extend(self.start_join(listing, build));
         fx
     }

@@ -69,7 +69,6 @@ fn settings(name: &str) -> Settings {
         name: name.into(),
         game_dir: Some("/games/ta".into()),
         relays: vec!["ws://127.0.0.1:7777".into()],
-        release: Some(RELEASE.into()),
         ..Settings::default()
     }
 }
@@ -148,6 +147,7 @@ fn kinds(fx: &[Effect]) -> Vec<&'static str> {
             Effect::FindGameDir => "find-game",
             Effect::SearchDisks => "search-disks",
             Effect::ReadBtmSettings(_) => "btm-settings",
+            Effect::ReadShadersOff => "shaders-off",
             Effect::SaveBtmSettings(_) => "save-btm-settings",
             Effect::Mods(m) => match m {
                 ModEffect::Scan(_) => "mods",
@@ -2719,7 +2719,10 @@ fn download_token(fx: &[Effect]) -> u64 {
 fn the_host_form_offers_kept_releases_first_and_downloads_before_the_room_opens() {
     let (mut l, _) = bare("Hostess");
     assert!(l.can_host(), "no build is needed before the form");
-    assert_eq!(kinds(&l.update(Msg::OpenHostForm)), ["releases", "mods"]);
+    assert_eq!(
+        kinds(&l.update(Msg::OpenHostForm)),
+        ["releases", "mods", "shaders-off"]
+    );
     assert!(matches!(l.releases(), ReleaseList::Fetching));
     assert!(l.update(Msg::RefreshReleases).is_empty(), "already asking");
     assert_eq!(l.host_form().unwrap().btm, None);
@@ -2783,8 +2786,7 @@ fn the_host_form_offers_kept_releases_first_and_downloads_before_the_room_opens(
         token,
         result: Ok(kept("v0.1.5")),
     });
-    assert_eq!(kinds(&fx), ["builds", "save", "open", "own-colours"]);
-    assert!(matches!(&fx[1], Effect::SaveSettings(s) if s.release.as_deref() == Some("v0.1.5")));
+    assert_eq!(kinds(&fx), ["builds", "open", "own-colours"]);
     assert!(!l.subscriptions().contains(&Sub::Download(token)));
     match l.session() {
         Session::Host(h) => assert_eq!(
@@ -2803,7 +2805,6 @@ fn a_room_opens_on_the_newest_btm_unless_the_player_picks_another() {
     let pick = |l: &Lobby| l.host_form().unwrap().btm.clone();
     let of = |id: &str| Some(BtmChoice::Release(id.into()));
     let (mut l, _) = ready("Hostess");
-    assert_eq!(l.settings().release.as_deref(), Some(RELEASE));
     l.update(Msg::OpenHostForm);
     assert_eq!(pick(&l), of(RELEASE), "until GitHub has answered");
     l.update(releases(&["v0.1.5", RELEASE]));
@@ -4730,7 +4731,7 @@ fn btms_settings_are_read_checked_and_saved() {
     assert!(l.update(Msg::SaveBtmSettings).is_empty(), "one at a time");
     assert_eq!(
         kinds(&l.update(Msg::BtmSettingsSaved(Ok(())))),
-        ["btm-settings"]
+        ["btm-settings", "shaders-off"]
     );
     assert_eq!(
         l.btm_value(&settings[1]),
@@ -4897,7 +4898,7 @@ fn a_newest_btm_downloading_gives_way_to_a_game() {
         token,
         result: Ok(kept("v0.1.5")),
     });
-    assert_eq!(kinds(&fx), ["builds", "save", "open", "own-colours"]);
+    assert_eq!(kinds(&fx), ["builds", "open", "own-colours"]);
 
     let (mut l, _) = bare("Me");
     let token = downloading(&mut l);
@@ -4955,7 +4956,10 @@ fn a_waiting_guest_already_looks_at_the_rooms_mods() {
     let game = w.get(&gk).games()[0].game.clone();
     w.send(gk, Msg::Join { game, host: hk });
     let fx = w.take(&gk);
-    assert_eq!(kinds(&fx), ["open", "mods", "mod-find", "mod-support"]);
+    assert_eq!(
+        kinds(&fx),
+        ["open", "mods", "shaders-off", "mod-find", "mod-support"]
+    );
     w.send(gk, found(token_of(&fx), 50000));
     w.send(gk, scanned(&[&keys]));
     w.send(gk, plays_mods());
@@ -5245,7 +5249,7 @@ fn single_player_needs_no_relay_and_goes_back_to_its_form() {
     assert!(!l.can_host());
     assert_eq!(
         kinds(&l.update(Msg::OpenSinglePlayer)),
-        ["releases", "mods"]
+        ["releases", "mods", "shaders-off"]
     );
     let m = asking(
         "Snow",
@@ -5257,7 +5261,7 @@ fn single_player_needs_no_relay_and_goes_back_to_its_form() {
 
     l.update(Msg::Mods(ModMsg::Set(0, "tracks".into(), "0".into())));
     let fx = l.update(Msg::PlaySingle);
-    assert_eq!(kinds(&fx), ["save", "start-single"]);
+    assert_eq!(kinds(&fx), ["start-single"]);
     let launch = single_launch(&fx);
     assert_eq!(launch.btm, PathBuf::from(BTM));
     assert_eq!(launch.game_dir, PathBuf::from("/games/ta"));
@@ -5347,37 +5351,112 @@ fn single_player_downloads_its_release_first() {
         token,
         result: Ok(kept("v0.2.0")),
     });
-    assert_eq!(kinds(&fx), ["builds", "save", "start-single"]);
+    assert_eq!(kinds(&fx), ["builds", "start-single"]);
     assert_eq!(single_launch(&fx).btm, kept("v0.2.0").program);
     assert!(matches!(l.session(), Session::None));
 }
 
 #[test]
-fn playing_alone_does_not_change_what_the_next_room_opens_on() {
+fn single_player_opens_on_the_newest_btm_unless_the_player_picks_another() {
     let (mut l, _) = ready("Solo");
-    l.update(Msg::Builds(vec![
-        kept("v0.2.0"),
-        kept("v0.1.5"),
-        kept(RELEASE),
-    ]));
+    l.update(Msg::Builds(vec![kept("v0.1.5"), kept(RELEASE)]));
     let pick = |l: &Lobby| l.host_form().unwrap().btm.clone();
-    let hosted = Some(BtmChoice::Release(RELEASE.into()));
-    let newest = Some(BtmChoice::Release("v0.2.0".into()));
-    let tried = BtmChoice::Release("v0.1.5".into());
+    let of = |id: &str| Some(BtmChoice::Release(id.into()));
     l.update(Msg::OpenSinglePlayer);
-    assert_eq!(pick(&l), hosted);
+    assert_eq!(pick(&l), of("v0.1.5"), "until GitHub has answered");
     l.update(releases(&["v0.2.0", "v0.1.5", RELEASE]));
-    assert_eq!(pick(&l), hosted, "playing alone stays on the last one");
-    l.update(Msg::HostBtm(tried.clone()));
+    assert_eq!(pick(&l), of("v0.2.0"));
+
+    l.update(Msg::HostBtm(BtmChoice::Release(RELEASE.into())));
+    l.update(Msg::RefreshReleases);
+    l.update(releases(&["v0.2.1", "v0.2.0", "v0.1.5", RELEASE]));
+    assert_eq!(pick(&l), of(RELEASE), "what the player picked stays");
     l.update(Msg::PlaySingle);
     l.update(Msg::BtmStarted(Ok(())));
     l.update(ended(Outcome::Finished, Some(0)));
-    l.update(Msg::CloseHostForm);
-    l.update(Msg::OpenHostForm);
-    assert_eq!(pick(&l), newest);
+    assert_eq!(pick(&l), of(RELEASE), "to play again on");
+
     l.update(Msg::CloseHostForm);
     l.update(Msg::OpenSinglePlayer);
-    assert_eq!(pick(&l), Some(tried));
+    assert_eq!(pick(&l), of("v0.2.1"), "a new form starts afresh");
+}
+
+/// A mod with a shader that is always on, or only with its switch `haze`, which has this default.
+fn a_shader_mod(name: &str, haze: Option<bool>) -> InstalledMod {
+    let when = haze.map_or("", |_| r#", "when": "haze""#);
+    let json = format!(
+        r#"{{"format": 1, "name": "{name}", "version": "1", "requires": {{"shaders": 1}},
+            "parts": [{{"kind": "shader", "digest": "{}", "name": "a.wgsl"{when}}}],
+            "settings": [{{"name": "haze", "type": "bool", "default": {}, "scope": "client"}}]}}"#,
+        sha256(name.as_bytes()),
+        haze.unwrap_or_default(),
+    );
+    InstalledMod {
+        digest: sha256(json.as_bytes()),
+        manifest: Arc::new(btm_lobby::manifest::read_checked(json.as_bytes()).unwrap()),
+    }
+}
+
+#[test]
+fn mods_with_shaders_have_the_lobby_ask_for_btms_shaders() {
+    let (mut l, _) = ready("Solo");
+    let slop = a_shader_mod("Slop", None);
+    let fog = a_shader_mod("Fog", Some(false));
+    let keys = a_mod("Keys", "0.2");
+    l.update(scanned(&[&slop, &fog, &keys]));
+    l.update(Msg::OpenSinglePlayer);
+    l.update(Msg::Mods(ModMsg::Add(slop.digest)));
+    assert_eq!(l.shader_warning(), None, "before btm's file is read");
+    l.update(Msg::ShadersOff(vec!["gpu_renderer", "mod_shaders"]));
+    let says = l.shader_warning().unwrap();
+    assert!(says.starts_with("Slop won't look right"), "{says}");
+    assert!(says.contains("turn on GPU renderer and Mod shaders in"));
+
+    // a shader the player has switched off needs nothing
+    l.update(Msg::Mods(ModMsg::Add(fog.digest)));
+    l.update(Msg::Mods(ModMsg::Add(keys.digest)));
+    assert_eq!(l.shader_warning().unwrap(), says);
+    l.update(Msg::Mods(ModMsg::Set(1, "haze".into(), "1".into())));
+    let both = l.shader_warning().unwrap();
+    assert!(both.starts_with("Slop, Fog won't look right"), "{both}");
+
+    l.update(Msg::ShadersOff(vec!["mod_shaders"]));
+    let says = l.shader_warning().unwrap();
+    assert!(says.contains("turn on Mod shaders in"), "{says}");
+    let fx = l.update(Msg::TurnOnShaders);
+    let on = ("mod_shaders".to_string(), Some(Value::Bool(true)));
+    assert!(matches!(&fx[..], [Effect::SaveBtmSettings(c)] if *c == [on]));
+    assert!(!l.can_turn_on_shaders());
+    assert!(l.update(Msg::TurnOnShaders).is_empty(), "one at a time");
+    l.update(Msg::BtmSettingsSaved(Err("read-only".into())));
+    assert!(l.shader_warning().is_some() && l.can_turn_on_shaders());
+    l.update(Msg::TurnOnShaders);
+    let fx = l.update(Msg::BtmSettingsSaved(Ok(())));
+    assert_eq!(kinds(&fx), ["btm-settings", "shaders-off"]);
+    l.update(Msg::ShadersOff(Vec::new()));
+    assert_eq!(l.shader_warning(), None);
+    assert!(l.update(Msg::TurnOnShaders).is_empty());
+}
+
+#[test]
+fn each_player_of_a_room_is_warned_of_their_own_shaders() {
+    let (mut w, hk, gk) = seated();
+    let slop = a_shader_mod("Slop", None);
+    let haze = a_shader_mod("Haze", Some(true));
+    let fog = a_shader_mod("Fog", Some(false));
+    w.send(hk, scanned(&[&slop, &haze, &fog]));
+    w.take(&gk);
+    for m in [&slop, &haze, &fog] {
+        w.send(hk, Msg::Mods(ModMsg::Add(m.digest)));
+    }
+    assert!(kinds(&w.take(&gk)).contains(&"shaders-off"));
+    w.send(hk, Msg::ShadersOff(Vec::new()));
+    w.send(gk, Msg::ShadersOff(vec!["gpu_renderer", "mod_shaders"]));
+    assert_eq!(w.get(&gk).shader_warning(), None, "not installed yet");
+    w.send(gk, scanned(&[&slop, &haze, &fog]));
+    let says = w.get(&gk).shader_warning().unwrap();
+    assert!(says.starts_with("Slop, Haze won't look right"), "{says}");
+    assert_eq!(w.get(&hk).shader_warning(), None);
 }
 
 #[test]
@@ -5421,6 +5500,7 @@ fn the_settings_page_asks_the_single_player_forms_btm() {
     let (mut l, _) = ready("Solo");
     l.update(Msg::Builds(vec![kept("v0.2.0"), kept(RELEASE)]));
     l.update(Msg::OpenSinglePlayer);
+    l.update(Msg::HostBtm(BtmChoice::Release(RELEASE.into())));
     let fx = l.update(Msg::Tab(Tab::Settings));
     assert!(matches!(&fx[..], [Effect::ReadBtmSettings(p)] if p.as_path() == BTM));
     l.update(Msg::Tab(Tab::Games));

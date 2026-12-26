@@ -103,6 +103,8 @@ struct Inner {
     /// Updates of the lobby started by `InstallEffect::Update`, until `Sub::Update` takes them.
     updates: Mutex<HashMap<u64, Release>>,
     btm_files: BtmFiles,
+    /// Held while btm's settings are saved: a btm started meanwhile would read the old ones.
+    saving_btm: tokio::sync::Mutex<()>,
     mode: Mode,
     client: Mutex<Newest<LobbyClient>>,
     endpoint: Mutex<Newest<Endpoint>>,
@@ -257,6 +259,7 @@ impl Services {
                 hosted: Mutex::new(None),
                 outbox: Mutex::new(VecDeque::new()),
                 writing: tokio::sync::Mutex::new(()),
+                saving_btm: tokio::sync::Mutex::new(()),
                 btm: Mutex::new(None),
                 single_check: Mutex::default(),
                 mapping: Mutex::new(None),
@@ -984,7 +987,13 @@ impl Services {
                 .await;
                 Some(Msg::BtmSettings(result))
             }),
+            Effect::ReadShadersOff => Box::pin(async move {
+                let path = s.inner.btm_files.config.clone();
+                let off = blocking(move || Ok(btm_config::shaders_off(path.as_deref()))).await;
+                Some(Msg::ShadersOff(off.ok()?))
+            }),
             Effect::SaveBtmSettings(changes) => Box::pin(async move {
+                let _saving = s.inner.saving_btm.lock().await;
                 let path = s.inner.btm_files.config.clone();
                 let result = blocking(move || {
                     btm_config::save(&path.ok_or("there is no config directory")?, &changes)
@@ -1175,6 +1184,7 @@ impl Services {
                 launch,
                 punch,
             } => Box::pin(async move {
+                drop(s.inner.saving_btm.lock().await);
                 let ep = s.take_endpoint(token);
                 let s2 = s.clone();
                 let result = blocking(move || {
@@ -1193,6 +1203,7 @@ impl Services {
                 Some(Msg::BtmStarted(result))
             }),
             Effect::StartGuest { token, launch } => Box::pin(async move {
+                drop(s.inner.saving_btm.lock().await);
                 let ep = s.take_endpoint(token);
                 let s2 = s.clone();
                 let result = blocking(move || {
@@ -1207,6 +1218,7 @@ impl Services {
                 Some(Msg::BtmStarted(result))
             }),
             Effect::RestartGuest(launch) => Box::pin(async move {
+                drop(s.inner.saving_btm.lock().await);
                 let s2 = s.clone();
                 let result = blocking(move || {
                     let running = launch.spawn(&s2.inner.logs).map_err(|e| e.to_string())?;
@@ -1222,6 +1234,7 @@ impl Services {
                 *self.inner.single_check.lock().unwrap() = cancel.clone();
                 Box::pin(async move {
                     let _quit = quit;
+                    drop(s.inner.saving_btm.lock().await);
                     let s2 = s.clone();
                     let result = blocking(move || {
                         check_single(&launch, &cancel)?;
@@ -1562,7 +1575,39 @@ fn check_single(launch: &SingleLaunch, cancel: &AtomicBool) -> Result<(), String
 
 #[cfg(test)]
 mod tests {
-    use super::Newest;
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn btm_starts_only_once_its_settings_are_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = BtmFiles {
+            config: Some(dir.path().join("btm-config.toml")),
+            store: None,
+        };
+        let me = Identity::generate();
+        let s = Services::new(me, dir.path().into(), dir.path(), files, Mode::from_env());
+        let start = Effect::StartSingle(lobby_net::SingleLaunch {
+            btm: dir.path().join("no-btm"),
+            game_dir: dir.path().into(),
+            mods: lobby_net::ModSet::default(),
+            net_out: dir.path().join("run"),
+        });
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let saving = s.inner.saving_btm.lock().await;
+            let mut started = s.run(start);
+            let early = tokio::time::timeout(Duration::from_millis(200), &mut started).await;
+            assert!(early.is_err(), "not during a save");
+            drop(saving);
+            let failed = started.await;
+            assert!(
+                matches!(failed, Some(Msg::BtmStarted(Err(_)))),
+                "there is no btm"
+            );
+        });
+    }
 
     #[test]
     fn a_late_endpoint_of_an_older_session_is_dropped() {
