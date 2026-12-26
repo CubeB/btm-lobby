@@ -441,6 +441,14 @@ fn a_part_name_cannot_leave_the_base() {
     assert_eq!(base_file(&base, &part(".")), None);
     let ok = base_file(&base, &part("..lua")).unwrap();
     assert_eq!(ok.as_str(), "https://e.example/m/..lua");
+    let shader = Part {
+        kind: PartKind::Shader {
+            name: "glow.wgsl".into(),
+        },
+        ..part("")
+    };
+    let file = base_file(&base, &shader).unwrap();
+    assert_eq!(file.as_str(), "https://e.example/m/glow.wgsl");
 }
 
 #[test]

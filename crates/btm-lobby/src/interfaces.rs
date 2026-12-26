@@ -185,6 +185,8 @@ mod tests {
             ),
             (r#""requires": {"hooks": 2}"#, "needs hooks version 2"),
             (r#""requires": {"sizes": 1}"#, "no sizes"),
+            (r#""requires": {"shaders": 1}"#, "no shaders"),
+            (r#""pictures": []"#, "its key pictures"),
             (
                 r#""options": {"sizes": {"max_units": 9999}}"#,
                 "250 to 3200",
