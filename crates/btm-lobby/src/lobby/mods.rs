@@ -595,8 +595,8 @@ pub(super) struct Mods {
     page: usize,
     /// The mod the player is asked about before it is uninstalled.
     uninstalling: Option<Digest>,
-    listings: Vec<ModListing>,
-    listed: Vec<ModVersion>,
+    pub(super) listings: Vec<ModListing>,
+    pub(super) listed: Vec<ModVersion>,
     /// The relays have been asked for the player's own mods, and answered.
     own_known: bool,
     /// The catalog query waited for; answers to older ones are dropped.
@@ -640,6 +640,11 @@ impl Lobby {
     /// published by nobody the relays know of. The latter share a row by name, or a modder's own
     /// builds would fill the list.
     pub(super) fn unlisted_mods(&self) -> Vec<ModRow> {
+        self.unlisted_mods_but(&HashSet::new())
+    }
+
+    /// The same without those of `but`, which another row stands for.
+    pub(super) fn unlisted_mods_but(&self, but: &HashSet<Digest>) -> Vec<ModRow> {
         let listed: HashSet<Digest> = self
             .all_mod_rows()
             .iter()
@@ -649,7 +654,7 @@ impl Lobby {
         let mut rows: Vec<ModRow> = Vec::new();
         // where the row of a name is, for the copies nobody is known to publish
         let mut unknown: HashMap<String, usize> = HashMap::new();
-        let mut taken = HashSet::new();
+        let mut taken = but.clone();
         for label in self.installed_mods() {
             if listed.contains(&label.digest) || taken.contains(&label.digest) {
                 continue;
@@ -657,7 +662,7 @@ impl Lobby {
             let copies =
                 if known.contains(&label.digest) || self.mods.downloaded.contains(&label.digest) {
                     let mut all = self.with_versions(&label.digest);
-                    all.retain(|d| self.installed_mod(d).is_some());
+                    all.retain(|d| self.installed_mod(d).is_some() && !but.contains(d));
                     taken.extend(all.iter().copied());
                     all
                 } else {
@@ -1048,9 +1053,10 @@ impl Lobby {
             ModFilter::All => {}
             ModFilter::Installed => {
                 rows.retain(|r| r.offer != Offer::Install);
-                rows.extend(self.unlisted_mods());
-                // for a game it is the version that is here that counts
-                if !self.can_edit_mods() {
+                if self.can_edit_mods() {
+                    // for a game it is the version that is here that counts
+                    rows.extend(self.unlisted_mods());
+                } else {
                     rows = self.with_updates(rows);
                 }
             }
@@ -1853,8 +1859,14 @@ impl Lobby {
     ) -> Vec<Effect> {
         let authors: Vec<PublicKey> = versions.iter().map(|v| v.author).collect();
         for d in digests {
-            let of = versions.iter().filter(|v| v.digest == d).cloned();
-            self.mods.found.insert(d, of.collect());
+            let of = versions.iter().filter(|v| v.digest == d);
+            // a relay that is gone doesn't take back what it said before
+            let all = self.mods.found.entry(d).or_default();
+            for v in of {
+                if !all.iter().any(|o| o.id == v.id) {
+                    all.push(v.clone());
+                }
+            }
         }
         self.settle_updates();
         let mut fx: Vec<Effect> = self.ask_missing_marks().into_iter().collect();
@@ -2330,6 +2342,7 @@ impl Lobby {
                         self.mods.listings = listings;
                         self.mods.listed = versions;
                         self.mods.own_known = true;
+                        self.learn_listed();
                         self.suggest_publish();
                         // whatever the filter hides now
                         let authors: Vec<PublicKey> = self

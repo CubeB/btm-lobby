@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use lobby_core::PublicKey;
 use lobby_core::marks::ModKey;
 use lobby_core::mods::{Digest, ModListing, ModVersion};
 use lobby_core::text::clean_text;
@@ -26,6 +27,29 @@ pub struct ModUpdate {
     installed: Vec<Digest>,
 }
 
+/// When to try again what failed, each time after twice as long.
+#[derive(Debug, Default)]
+struct Retry {
+    at: Option<u64>,
+    tries: u32,
+}
+
+impl Retry {
+    /// Things that fail together count as one, at the time the first of them gave.
+    fn fail(&mut self, now: u64) {
+        if self.at.is_none() {
+            let wait = RETRY_AFTER << self.tries.min(4);
+            self.at = Some(now + wait.min(AGAIN_EVERY));
+            self.tries += 1;
+        }
+    }
+
+    /// Whether it is time to, which this says once.
+    fn is_due(&mut self, now: u64) -> bool {
+        self.at.take_if(|at| now >= *at).is_some()
+    }
+}
+
 /// What the lobby knows about newer versions.
 #[derive(Debug, Default)]
 pub(super) struct Updates {
@@ -33,16 +57,18 @@ pub(super) struct Updates {
     asked: HashSet<ModKey>,
     /// Those whose publisher was asked for in this round.
     asked_who: HashSet<Digest>,
-    /// Those of both that got no answer, or not a whole one, to ask about at `retry_at`.
+    /// Those of both that got no answer, or not a whole one, to ask about at `retry`.
     failed: HashSet<ModKey>,
     failed_who: HashSet<Digest>,
-    retry_at: Option<u64>,
-    /// How many times in a row something failed.
-    tries: u32,
-    /// When the next round starts; 0 before the first.
+    retry: Retry,
+    /// For the follow list, which goes before the rest.
+    retry_follows: Retry,
+    /// When the next round starts.
     again_at: u64,
-    /// The mods whose publishers every connected relay has told, so that there are no others.
-    all_known: HashSet<Digest>,
+    /// The mods whose publishers every connected relay has told in this round.
+    told_who: HashSet<Digest>,
+    /// The key that alone published a mod, when they last did.
+    sole: HashMap<Digest, PublicKey>,
     listings: Vec<ModListing>,
     pub(super) versions: Vec<ModVersion>,
     found: Vec<ModUpdate>,
@@ -61,13 +87,6 @@ impl Updates {
         let known: HashSet<_> = self.versions.iter().map(|v| v.id).collect();
         let new = versions.into_iter().filter(|v| !known.contains(&v.id));
         self.versions.extend(new);
-    }
-
-    /// Something failed: it is asked for again, each time after twice as long.
-    fn retry(&mut self, now: u64) {
-        let wait = RETRY_AFTER << self.tries.min(4);
-        self.retry_at = Some(now + wait.min(AGAIN_EVERY));
-        self.tries += 1;
     }
 }
 
@@ -94,7 +113,8 @@ impl Lobby {
             return None;
         };
         let v = self.known_versions().find(|v| v.id == id)?;
-        (self.follows_author(&v.author) || self.updates.all_known.contains(d)).then_some(v)
+        let is_sole = self.updates.sole.get(d) == Some(&v.author);
+        (self.follows_author(&v.author) || is_sole).then_some(v)
     }
 
     /// Starts a round, in which every mod can be asked about again.
@@ -104,11 +124,19 @@ impl Lobby {
         u.asked_who.clear();
         u.failed.clear();
         u.failed_who.clear();
-        u.retry_at = None;
+        u.told_who.clear();
+        u.retry = Retry::default();
         u.again_at = self.now + AGAIN_EVERY;
-        if self.dms.follows_known {
-            u.tries = 0;
-        }
+    }
+
+    /// A relay is there that wasn't: it may know another publisher of a stranger's mod.
+    pub(super) fn relay_is_back(&mut self) -> Vec<Effect> {
+        self.updates.sole.clear();
+        self.updates.told_who.clear();
+        self.updates.asked_who.clear();
+        self.updates.failed_who.clear();
+        self.settle_updates();
+        self.ask_updates()
     }
 
     /// Asks for the newest version of the installed mods, and first for who publishes those it
@@ -121,9 +149,14 @@ impl Lobby {
         }
         let (mut mods, mut unknown) = (Vec::new(), Vec::new());
         for d in self.installed_mods().into_iter().map(|l| l.digest) {
-            match self.installed_as(&d) {
-                Some(v) => mods.extend(key_of(v)),
-                None => unknown.push(d),
+            let v = self.installed_as(&d);
+            // that a stranger is the only one is asked in each round
+            if v.is_some_and(|v| self.follows_author(&v.author))
+                || self.updates.told_who.contains(&d)
+            {
+                mods.extend(v.and_then(key_of));
+            } else {
+                unknown.push(d);
             }
         }
         mods.retain(|k| self.updates.asked.insert(k.clone()));
@@ -143,13 +176,16 @@ impl Lobby {
 
     pub(super) fn tick_updates(&mut self) -> Vec<Effect> {
         let u = &mut self.updates;
-        if u.again_at == 0 {
+        if !matches!(self.connection, Connection::Online(_)) {
             return Vec::new();
+        }
+        if !self.dms.follows_known {
+            let is_due = u.retry_follows.is_due(self.now);
+            return is_due.then_some(Effect::FetchFollows).into_iter().collect();
         }
         if self.now >= u.again_at {
             self.restart_updates();
-        } else if u.retry_at.is_some_and(|at| self.now >= at) {
-            u.retry_at = None;
+        } else if u.retry.is_due(self.now) {
             for k in u.failed.drain() {
                 u.asked.remove(&k);
             }
@@ -159,26 +195,26 @@ impl Lobby {
         } else {
             return Vec::new();
         }
-        if !matches!(self.connection, Connection::Online(_)) {
-            Vec::new()
-        } else if self.dms.follows_known {
-            self.ask_updates()
-        } else {
-            vec![Effect::FetchFollows]
-        }
+        self.ask_updates()
     }
 
     /// The follow list, which all of this waits for, couldn't be read. The player is told the
     /// first time only.
     pub(super) fn follows_failed(&mut self, why: &str) -> Vec<Effect> {
-        let is_first = self.dms.follows_known || self.updates.tries == 0;
-        if !self.dms.follows_known {
-            self.updates.retry(self.now);
+        let says = format!("Could not read your follows: {why}");
+        if self.dms.follows_known {
+            // those read before will do
+            let mut fx = self.fail(&says);
+            fx.extend(self.ask_updates());
+            return fx;
         }
-        if !is_first {
-            return Vec::new();
+        let is_first = self.updates.retry_follows.tries == 0;
+        self.updates.retry_follows.fail(self.now);
+        if is_first {
+            self.fail(&says)
+        } else {
+            Vec::new()
         }
-        self.fail(&format!("Could not read your follows: {why}"))
     }
 
     /// Who publishes these installed mods, and whether the relays told all they know.
@@ -189,15 +225,23 @@ impl Lobby {
     ) -> Vec<Effect> {
         let Ok((versions, is_whole)) = result else {
             self.updates.failed_who.extend(digests);
-            self.updates.retry(self.now);
+            self.updates.retry.fail(self.now);
             return Vec::new();
         };
         self.updates.learn(versions.clone());
+        for d in &digests {
+            let of = versions.iter().filter(|v| v.digest == *d);
+            let by: HashSet<PublicKey> = of.map(|v| v.author).collect();
+            match by.iter().next() {
+                Some(one) if is_whole && by.len() == 1 => self.updates.sole.insert(*d, *one),
+                _ => self.updates.sole.remove(d),
+            };
+        }
         if is_whole {
-            self.updates.all_known.extend(&digests);
+            self.updates.told_who.extend(&digests);
         } else {
             self.updates.failed_who.extend(&digests);
-            self.updates.retry(self.now);
+            self.updates.retry.fail(self.now);
         }
         // of the others a relay that didn't answer may know more
         let known = |d: &Digest| versions.iter().any(|v| v.digest == *d);
@@ -214,7 +258,7 @@ impl Lobby {
         let u = &mut self.updates;
         let Ok((listings, versions)) = result else {
             u.failed.extend(mods);
-            u.retry(self.now);
+            u.retry.fail(self.now);
             return Vec::new();
         };
         // a relay that was behind doesn't take back what another said before
@@ -235,6 +279,29 @@ impl Lobby {
             }
         }
         self.notify_updates(&came).into_iter().collect()
+    }
+
+    /// The mod list came, which can be newer than the last answer about the installed mods.
+    pub(super) fn learn_listed(&mut self) {
+        let installed = self.mods.installed.iter();
+        let keys: HashSet<ModKey> = installed
+            .filter_map(|m| key_of(self.installed_as(&m.digest)?))
+            .collect();
+        let listings = self.mods.listings.iter();
+        let listings: Vec<ModListing> = listings
+            .filter(|l| keys.contains(&ModKey::from(*l)))
+            .cloned()
+            .collect();
+        let versions = self.mods.listed.iter();
+        let versions: Vec<ModVersion> = versions
+            .filter(|v| key_of(v).is_some_and(|k| keys.contains(&k)))
+            .cloned()
+            .collect();
+        let u = &mut self.updates;
+        let before = std::mem::take(&mut u.listings);
+        u.listings = ModListing::newest(before.into_iter().chain(listings));
+        u.learn(versions);
+        self.settle_updates();
     }
 
     /// When a mod's author first published a version. The same files can be published again
@@ -281,15 +348,14 @@ impl Lobby {
         self.updates.found = found;
     }
 
-    /// The rows of the installed mods, with the newer version, to update to, in place of each
-    /// that has one, and those first.
+    /// Adds the installed mods that aren't in `rows`, the list's, and puts the newer version of
+    /// each that has one in its place, to update to, and those first.
     pub(super) fn with_updates(&self, mut rows: Vec<ModRow>) -> Vec<ModRow> {
-        for u in &self.updates.found {
-            let is_it = |r: &ModRow| r.key == u.row.key;
-            // who published it first, which a row says, can be another than whose updates count
-            let has_it = |r: &ModRow| r.copies.iter().any(|d| u.installed.contains(d));
-            let at = rows.iter().position(is_it);
-            match at.or_else(|| rows.iter().position(has_it)) {
+        let found = &self.updates.found;
+        let updated = found.iter().flat_map(|u| u.installed.iter().copied());
+        rows.extend(self.unlisted_mods_but(&updated.collect()));
+        for u in found {
+            match rows.iter().position(|r| r.key == u.row.key) {
                 Some(at) => rows[at] = u.row.clone(),
                 None => rows.push(u.row.clone()),
             }

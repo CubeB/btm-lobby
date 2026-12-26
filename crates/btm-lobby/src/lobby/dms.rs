@@ -434,6 +434,7 @@ impl Lobby {
         } else if self.dms.history_failed.is_some() {
             fx.extend(self.update_dms(DmMsg::Reload));
         }
+        fx.extend(self.relay_is_back());
         fx
     }
 
