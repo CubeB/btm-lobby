@@ -16,6 +16,7 @@ use lobby_core::marks::{Subject, Vote, What};
 
 use super::profile::person_link;
 use super::readme::days_ago;
+use super::selectable::selectable;
 use super::{NEVER_OPENED, reply_input, trust_badge};
 use crate::theme::{self, GAP, PAD, TEXT, Tone, badge, button, quiet, small, text_input};
 
@@ -75,7 +76,9 @@ pub(super) fn section(lobby: &Lobby, of: Subject, narrow: bool) -> Element<'stat
         Loaded::Failed(e) => {
             let again = quiet("Try again").on_press(act(CommentMsg::Reload));
             let says = text(format!("Could not read the comments: {e}")).style(text::danger);
-            let line = row![says, again].spacing(GAP).align_y(Alignment::Center);
+            let line = row![selectable(says), again]
+                .spacing(GAP)
+                .align_y(Alignment::Center);
             list = list.push(line.wrap());
         }
         Loaded::Ready(_) => {}
@@ -218,7 +221,7 @@ fn comment(
     let reply = thread.reply.as_ref().filter(|r| r.to == c.id);
     column![
         who.wrap(),
-        text(c.text.clone()).wrapping(Wrapping::WordOrGlyph),
+        selectable(text(c.text.clone()).wrapping(Wrapping::WordOrGlyph)),
         actions.wrap(),
     ]
     .push(reply.map(|r| reply_form(lobby, &c.of, r)))

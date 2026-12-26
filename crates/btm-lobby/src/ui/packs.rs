@@ -14,6 +14,7 @@ use iced::{Alignment, Element, Fill};
 use lobby_core::mods::{Digest, RoomMod, TOPICS_MAX, Topic};
 
 use super::profile::person_link;
+use super::selectable::selectable;
 use super::{comments, description, mod_author, mod_title, top};
 use crate::theme::{
     self, GAP, PAD, Tone, badge, button, checkbox, empty, heading, pick_list, quiet, small, strip,
@@ -242,18 +243,20 @@ pub(super) fn loader(lobby: &Lobby, narrow: bool) -> Element<'_, Msg> {
         }
         col = col.push(line.wrap());
         col = col.push(l.failed.as_ref().map(|why| {
-            text(format!(
-                "Newer versions can't be looked up ({why}). The pack's own can still be loaded."
-            ))
-            .style(text::warning)
+            selectable(
+                text(format!(
+                    "Newer versions can't be looked up ({why}). The pack's own can still be loaded."
+                ))
+                .style(text::warning),
+            )
         }));
     }
     let there = lobby.room_mods().is_some_and(|m| !m.is_empty());
     match lobby.combined(true) {
-        Err(e) => col = col.push(text(e).style(text::danger)),
+        Err(e) => col = col.push(selectable(text(e).style(text::danger))),
         Ok((_, differences)) => {
             if there && let Err(e) = lobby.combined(false) {
-                col = col.push(text(e).style(text::danger));
+                col = col.push(selectable(text(e).style(text::danger)));
             }
             for d in differences {
                 let (there, theirs) = (entry(lobby, &d.there), entry(lobby, &d.theirs));
@@ -696,7 +699,8 @@ fn forks(lobby: &Lobby, r: &PackRow, narrow: bool) -> Option<Element<'static, Ms
     let all = lobby.forks_of(r);
     let mut col = column![heading(format!("Forks ({})", all.len()), theme::SECTION)].spacing(GAP);
     if let Some(why) = lobby.forks_failed() {
-        col = col.push(text(format!("Could not look for forks: {why}")).style(text::warning));
+        let says = text(format!("Could not look for forks: {why}"));
+        col = col.push(selectable(says.style(text::warning)));
     } else if lobby.is_asking_forks() {
         col = col.push(small("Looking for forks…"));
     } else if all.is_empty() {

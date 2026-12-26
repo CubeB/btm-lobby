@@ -10,6 +10,7 @@ use lobby_core::client::PEOPLE_MAX;
 use lobby_core::identity::npub;
 
 use super::messages::message_button;
+use super::selectable::selectable;
 use super::{NEVER_OPENED, mod_row, trust_badge};
 use crate::theme::{self, GAP, PAD, Tone, badge, button, heading, quiet, small, strip};
 
@@ -37,7 +38,7 @@ pub(super) fn name_link(name: String, size: f32, pk: PublicKey) -> Element<'stat
 
 fn failed(what: &str, why: &str) -> Element<'static, Msg> {
     row![
-        text(format!("Could not read {what}: {why}")).style(text::danger),
+        selectable(text(format!("Could not read {what}: {why}")).style(text::danger)),
         quiet("Try again").on_press(act(ProfileMsg::Reload)),
     ]
     .spacing(GAP)
@@ -63,7 +64,7 @@ pub(super) fn profile(lobby: &Lobby, p: &Profile, narrow: bool) -> Element<'stat
             } else {
                 relation(lobby, p)
             },
-            small(npub(&pk)).wrapping(text::Wrapping::Glyph),
+            selectable(small(npub(&pk)).wrapping(text::Wrapping::Glyph)),
         ]
         .spacing(4.0)
         .width(Fill),

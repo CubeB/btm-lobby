@@ -75,6 +75,35 @@ fn shot(name: &str, world: &str, size: Size, lobby: &Lobby) {
 
 /// A picture with the pointer at a place in the window.
 fn shot_with(name: &str, world: &str, size: Size, lobby: &Lobby, pointer: Option<Point>) {
+    shot_after(name, world, size, lobby, |ui| {
+        if let Some(position) = pointer {
+            ui.point_at(position);
+            let moved = iced::mouse::Event::CursorMoved { position };
+            ui.simulate([iced::Event::Mouse(moved)]);
+        }
+    });
+}
+
+/// Presses at one place in the window and lets go at another.
+fn drag(ui: &mut Simulator<'_, Msg>, from: Point, to: Point) {
+    use iced::mouse::{Button, Event};
+    ui.point_at(from);
+    ui.simulate([iced::Event::Mouse(Event::ButtonPressed(Button::Left))]);
+    ui.point_at(to);
+    ui.simulate([
+        iced::Event::Mouse(Event::CursorMoved { position: to }),
+        iced::Event::Mouse(Event::ButtonReleased(Button::Left)),
+    ]);
+}
+
+/// A picture of the window once `act` has used it.
+fn shot_after(
+    name: &str,
+    world: &str,
+    size: Size,
+    lobby: &Lobby,
+    act: impl FnOnce(&mut Simulator<'_, Msg>),
+) {
     let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     worlds::choose(world);
     let settings = iced::Settings {
@@ -83,11 +112,7 @@ fn shot_with(name: &str, world: &str, size: Size, lobby: &Lobby, pointer: Option
         ..iced::Settings::default()
     };
     let mut ui = Simulator::with_size(settings, size, ui::view(lobby));
-    if let Some(position) = pointer {
-        ui.point_at(position);
-        let moved = iced::mouse::Event::CursorMoved { position };
-        ui.simulate([iced::Event::Mouse(moved)]);
-    }
+    act(&mut ui);
     let dir = PathBuf::from(std::env::var_os("BTM_LOBBY_SHOTS").expect("BTM_LOBBY_SHOTS"));
     let shot = ui.snapshot(&worlds::theme()).unwrap();
     shot.matches_image(dir.join(name)).unwrap();
@@ -884,6 +909,12 @@ fn shots_of_a_room_and_its_match() {
     };
     pass(&mut pair, 0, ended(Outcome::Desync, 4));
     shot("outcome-desync", "Rust", WIDE, &pair[0].0);
+    shot_after("outcome-selected", "Rust", WIDE, &pair[0].0, |ui| {
+        let differed = "lockstep: state differs at frame 18200";
+        let at = ui.find(differed).unwrap().bounds();
+        let end = Point::new(at.x + at.width, at.center_y());
+        drag(ui, Point::new(at.x, at.center_y()), end);
+    });
     let mut pair = room(3);
     pass(&mut pair, 0, Msg::Start);
     pass(&mut pair, 0, Msg::BtmStarted(Ok(())));
@@ -1124,6 +1155,127 @@ fn shots_of_people_mods_and_settings() {
     l.update(Msg::Tab(Tab::Settings));
     shot("settings", "Frost", Size::new(860.0, 900.0), &l);
     shot("settings-narrow", "Rust", Size::new(360.0, 640.0), &l);
+}
+
+/// A lobby with one installed mod for each of `names`, all of which have a newer version.
+fn outdated(names: &[&str]) -> Lobby {
+    let (mut l, _) = lobby("Vesper");
+    let keys = Identity::generate();
+    let mut store = Vec::new();
+    let (mut listings, mut versions) = (Vec::new(), Vec::new());
+    for (i, name) in names.iter().enumerate() {
+        for (version, at) in [("1.3", NOW), ("1.2", NOW - 9)] {
+            let json = format!(
+                r#"{{"format": 1, "name": "{name}", "version": "{version}", "parts": []}}"#
+            );
+            let digest = sha256(json.as_bytes());
+            let draft = ModDraft {
+                mod_id: format!("mod-{i}"),
+                digest,
+                size: 1,
+                name: (*name).into(),
+                version: version.into(),
+                url: ELSEWHERE.parse().unwrap(),
+                sources: PartSources::default(),
+                description: "A mod to try the list with".into(),
+                topics: Vec::new(),
+                readme: None,
+            };
+            let (v, listing) = draft.to_events(keys.keys(), at.into(), at.into()).unwrap();
+            versions.push(ModVersion::from_event(&v).unwrap());
+            if at == NOW {
+                listings.push(ModListing::from_event(&listing).unwrap());
+            } else {
+                store.push(InstalledMod {
+                    digest,
+                    manifest: Arc::new(read_checked(json.as_bytes()).unwrap()),
+                });
+            }
+        }
+    }
+    l.update(Msg::Follows(Ok(vec![keys.public_key()])));
+    let digests = store.iter().map(|m| m.digest).collect();
+    l.update(Msg::Mods(ModMsg::Scanned(Ok(ModScan {
+        number: 0,
+        store: "/store".into(),
+        mods: store,
+        commanders: HashMap::new(),
+        downloaded: Default::default(),
+    }))));
+    let first = versions.iter().filter(|v| v.version == "1.2");
+    let fx = l.update(Msg::Mods(ModMsg::Publishers {
+        digests,
+        result: Ok((first.cloned().collect(), true)),
+    }));
+    let asked = fx.into_iter().find_map(|e| match e {
+        Effect::Mods(ModEffect::Updates(of)) => Some(of),
+        _ => None,
+    });
+    l.update(Msg::Mods(ModMsg::Updates {
+        mods: asked.expect("a look for updates"),
+        result: Ok((listings, versions)),
+    }));
+    l
+}
+
+#[test]
+#[ignore = "draws pictures"]
+fn shots_of_mod_updates() {
+    let mut l = outdated(&["Hotkeys"]);
+    list(&mut l);
+    shot("games-mod-update", "Rust", WIDE, &l);
+    let all = ["Hotkeys", "Christmas", "Snowman", "Tank pack", "Wreckage"];
+    let mut l = outdated(&all);
+    list(&mut l);
+    shot("games-mod-updates", "Lagoon", WIDE, &l);
+    let narrow = Size::new(360.0, 640.0);
+    shot("games-mod-updates-narrow", "Frost", narrow, &l);
+    l.update(Msg::Mods(ModMsg::ShowUpdates));
+    shot("mods-updates", "Rust", WIDE, &l);
+}
+
+/// The line about newer versions leads to them.
+#[test]
+fn the_line_about_updates_opens_the_installed_mods() {
+    let mut l = outdated(&["Hotkeys"]);
+    let mut ui = Simulator::with_size(iced::Settings::default(), WIDE, ui::view(&l));
+    ui.click("See it").unwrap();
+    let sent: Vec<Msg> = ui.into_messages().collect();
+    assert!(matches!(sent[..], [Msg::Mods(ModMsg::ShowUpdates)]));
+    for m in sent {
+        l.update(m);
+    }
+    assert_eq!(l.mod_filter(), ModFilter::Installed);
+    let mut ui = Simulator::with_size(iced::Settings::default(), WIDE, ui::view(&l));
+    assert!(ui.find("Mods (1)").is_ok());
+    assert!(ui.find("Update to 1.3").is_ok());
+}
+
+/// An error on a page can be taken with the mouse and copied.
+#[test]
+fn an_error_is_selected_by_dragging_over_it() {
+    use iced::keyboard::{self, Key, Modifiers, key::Code, key::Physical};
+    let (mut l, _) = lobby("Vesper");
+    let why = "no relay answered (os error 10060)";
+    l.update(Msg::Connected(Err(why.into())));
+    let mut ui = Simulator::with_size(iced::Settings::default(), WIDE, ui::view(&l));
+    let copy = || {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Character("c".into()),
+            modified_key: Key::Character("c".into()),
+            physical_key: Physical::Code(Code::KeyC),
+            location: keyboard::Location::Standard,
+            modifiers: Modifiers::COMMAND,
+            text: None,
+            repeat: false,
+        })
+    };
+    let taken = |s: Vec<iced::event::Status>| s == [iced::event::Status::Captured];
+    assert!(!taken(ui.simulate([copy()])));
+    let at = ui.find(why).unwrap().bounds();
+    let end = Point::new(at.x + at.width, at.center_y());
+    drag(&mut ui, Point::new(at.x, at.center_y()), end);
+    assert!(taken(ui.simulate([copy()])));
 }
 
 /// Each thumb votes, and the player's own takes the vote back.

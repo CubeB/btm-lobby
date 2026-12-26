@@ -932,6 +932,11 @@ impl Lobby {
         self.packs.shown
     }
 
+    /// Has the mods page show mods.
+    pub(super) fn show_mods(&mut self) {
+        self.packs.shown = false;
+    }
+
     pub fn pack_filter(&self) -> PackFilter {
         self.packs.filter
     }

@@ -19,11 +19,25 @@ pub(super) enum News {
 }
 
 impl Lobby {
+    fn can_notify(&self) -> bool {
+        let away = self.focused != Some(true) && self.btm == BtmState::Idle;
+        away && self.settings.notifications
+    }
+
+    /// Tells the player in another window that these installed mods have a newer version now.
+    pub(super) fn notify_updates(&self, names: &[String]) -> Option<Effect> {
+        let says = match names {
+            [] => return None,
+            [one] => format!("{one} has an update"),
+            all => format!("{} of your mods have updates", all.len()),
+        };
+        self.can_notify().then_some(Effect::Notify(says))
+    }
+
     /// Tells the player in another window what `who` did, unless they turned that off or are
     /// playing.
     pub(super) fn notify(&mut self, who: PublicKey, news: News) -> Option<Effect> {
-        if !self.settings.notifications || self.focused == Some(true) || self.btm != BtmState::Idle
-        {
+        if !self.can_notify() {
             return None;
         }
         let now = self.now;

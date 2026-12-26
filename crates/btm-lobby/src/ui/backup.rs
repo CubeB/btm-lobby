@@ -6,6 +6,7 @@ use iced::widget::{column, container, row, text};
 use iced::{Alignment, Element, Fill};
 
 use super::dialog;
+use super::selectable::selectable;
 use crate::theme::{self, GAP, NAME, PAD, button, gap, heading, quiet, small, text_input};
 
 pub const INPUT: &str = "nsec-input";
@@ -68,7 +69,8 @@ fn import<'a>(lobby: &'a Lobby, f: &'a ImportForm) -> iced::widget::Column<'a, M
             .on_submit_maybe(go.clone()),
     ];
     if let Some(e) = &f.failed {
-        col = col.push(text(format!("Not imported: {e}.")).style(text::danger));
+        let says = text(format!("Not imported: {e}."));
+        col = col.push(selectable(says.style(text::danger)));
     }
     if let Some(why) = refusal {
         col = col.push(text(why).style(text::danger));
@@ -78,10 +80,10 @@ fn import<'a>(lobby: &'a Lobby, f: &'a ImportForm) -> iced::widget::Column<'a, M
             text("It takes the place of the account you use now, with its friends and messages.")
                 .style(text::warning),
         );
-        col = col.push(small(format!(
+        col = col.push(selectable(small(format!(
             "The nsec you have now is kept in {}",
             lobby.config_dir().display()
-        )));
+        ))));
     }
     col.push(small(
         "Your name in the lobby becomes the account's name on Nostr. The rest of its profile stays.",

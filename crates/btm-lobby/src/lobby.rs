@@ -43,6 +43,7 @@ mod notify;
 pub mod packs;
 pub mod profile;
 pub mod readme;
+pub mod updates;
 mod users;
 
 use backup::{Backup, BackupMsg};
@@ -878,6 +879,7 @@ pub struct Lobby {
     join_prompt: Option<JoinPrompt>,
     mods: Mods,
     packs: Packs,
+    updates: updates::Updates,
     marks: marks::Marks,
     /// The comments on the mods whose pages were opened.
     threads: HashMap<Subject, comments::Thread>,
@@ -953,6 +955,7 @@ impl Lobby {
             join_prompt: None,
             mods: Mods::default(),
             packs: Packs::default(),
+            updates: updates::Updates::default(),
             marks: marks::Marks::default(),
             threads: HashMap::new(),
             trail: Trail::default(),
@@ -2273,6 +2276,11 @@ impl Lobby {
                 ];
                 fx.extend(self.fetch_unknown_profiles(self.blocked().to_vec()));
                 fx.extend(self.ask_users_again());
+                // whether a newer version of an installed mod is out
+                self.restart_updates();
+                if !self.has_scanned_mods() {
+                    fx.push(self.scan_mods());
+                }
                 return fx;
             }
             Msg::Connected(Err(e)) => self.connection = Connection::Failed(e),
@@ -2296,6 +2304,7 @@ impl Lobby {
             Msg::Tick(now) => {
                 let mut fx = self.tick(now);
                 fx.extend(self.tick_mods());
+                fx.extend(self.tick_updates());
                 return fx;
             }
             Msg::Discovered { token, result } => return self.discovered(token, result),
@@ -2330,9 +2339,11 @@ impl Lobby {
                     fx.extend(self.fetch_catalog());
                     fx.extend(self.fetch_packs());
                 }
+                self.settle_updates();
+                fx.extend(self.ask_updates());
                 return fx;
             }
-            Msg::Follows(Err(e)) => return self.fail(&format!("Could not read your follows: {e}")),
+            Msg::Follows(Err(e)) => return self.follows_failed(&e.to_string()),
             Msg::Followers(Ok(mut keys)) => {
                 keys.retain(|pk| *pk != self.me);
                 let before = self.friends();

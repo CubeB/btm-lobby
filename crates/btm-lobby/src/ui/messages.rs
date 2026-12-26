@@ -7,6 +7,7 @@ use iced::{Alignment, Element, Fill};
 use lobby_core::PublicKey;
 
 use super::profile::{name_link, person_link};
+use super::selectable::selectable;
 use super::{NEVER_OPENED, trust_badge};
 use crate::theme::{self, GAP, PAD, button, empty, quiet, small, strip, text_input};
 
@@ -44,7 +45,7 @@ pub(super) fn messages(lobby: &Lobby, narrow: bool) -> Element<'_, Msg> {
     let none = contacts.is_empty() && requests.is_empty();
     let failed = lobby.dm_history_failed().map(|why| {
         let says = row![
-            text(format!("Older messages may be missing: {why}")).style(text::danger),
+            selectable(text(format!("Older messages may be missing: {why}")).style(text::danger)),
             quiet("Try again").on_press(act(DmMsg::Reload)),
         ]
         .spacing(GAP)
@@ -244,9 +245,11 @@ fn line<'a>(lobby: &Lobby, l: &'a DmLine) -> Element<'a, Msg> {
     };
     let said = row![
         person_link(who, theme::TEXT, l.dm.from),
-        text(&l.dm.text)
-            .width(Fill)
-            .wrapping(text::Wrapping::WordOrGlyph),
+        selectable(
+            text(&l.dm.text)
+                .width(Fill)
+                .wrapping(text::Wrapping::WordOrGlyph)
+        ),
         small(when),
     ]
     .spacing(GAP);
@@ -257,7 +260,7 @@ fn line<'a>(lobby: &Lobby, l: &'a DmLine) -> Element<'a, Msg> {
     column![
         said,
         row![
-            text(format!("Not sent: {why}")).style(text::danger),
+            selectable(text(format!("Not sent: {why}")).style(text::danger)),
             quiet("Send again").on_press_maybe(again),
         ]
         .spacing(GAP)

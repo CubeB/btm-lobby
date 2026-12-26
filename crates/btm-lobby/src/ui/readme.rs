@@ -16,6 +16,7 @@ use lobby_core::marks::Subject;
 use lobby_core::mods::source_url;
 use lobby_core::text::{clean_lines, clean_text, has_hidden_in_lines};
 
+use super::selectable::selectable;
 use super::{asked_to_uninstall, comments, covering, is_local, mod_actions, mod_author, row_title};
 use crate::theme::{self, GAP, PAD, TEXT, button, small, strip, title};
 use crate::worlds;
@@ -110,7 +111,7 @@ fn head(lobby: &Lobby, m: Option<&ModRow>, narrow: bool) -> Element<'static, Msg
 /// What the lobby knows of a mod, a named row each.
 fn facts(lobby: &Lobby, m: &ModRow, narrow: bool) -> Vec<Element<'static, Msg>> {
     let mut out = Vec::new();
-    let words = |s: String| text(s).wrapping(Wrapping::WordOrGlyph);
+    let words = |s: String| selectable(text(s).wrapping(Wrapping::WordOrGlyph));
     if !m.description.is_empty() {
         let says = words(m.description.clone());
         out.push(theme::field("About", "", says, narrow));
@@ -130,7 +131,7 @@ fn facts(lobby: &Lobby, m: &ModRow, narrow: bool) -> Vec<Element<'static, Msg>> 
     let mut lines = column![words(version)].spacing(2.0);
     let others = lobby.other_versions(&m.label);
     if !others.is_empty() {
-        lines = lines.push(small(format!("Before that: {}", some(others))));
+        lines = lines.push(selectable(small(format!("Before that: {}", some(others)))));
     }
     out.push(theme::field("Version", "", lines, narrow));
     if let Some(key) = m.key.clone().map(Subject::from)
@@ -181,7 +182,7 @@ fn framed(b: &Body) -> Element<'_, Msg> {
 fn body(body: &Body) -> Element<'_, Msg> {
     let shown: Element<'_, Msg> = match body {
         Body::Markdown(content) => markdown::view_with(content.items(), settings(), &Reader),
-        Body::Plain(s) => text(s).size(TEXT).wrapping(Wrapping::WordOrGlyph).into(),
+        Body::Plain(s) => selectable(text(s).size(TEXT).wrapping(Wrapping::WordOrGlyph)),
     };
     container(shown)
         .padding(PAD)
@@ -260,12 +261,12 @@ impl<'a> markdown::Viewer<'a, Msg> for Reader {
         code: &'a str,
         _: &'a [Text],
     ) -> Element<'a, Msg> {
-        container(
+        container(selectable(
             text(code.trim_end())
                 .size(settings.code_size)
                 .font(Font::MONOSPACE)
                 .wrapping(Wrapping::WordOrGlyph),
-        )
+        ))
         .padding(GAP)
         .width(Fill)
         .style(|theme: &Theme| {

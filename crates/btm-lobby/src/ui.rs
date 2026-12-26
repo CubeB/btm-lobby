@@ -8,6 +8,7 @@ pub mod messages;
 mod packs;
 mod profile;
 mod readme;
+mod selectable;
 mod swatches;
 
 use std::collections::BTreeMap;
@@ -48,6 +49,7 @@ use lobby_core::room::DECLINES_MAX;
 use lobby_net::{BtmLog, Outcome};
 
 use profile::person_link;
+use selectable::selectable;
 
 use crate::theme::{
     self, GAP, PAD, Tone, badge, button, checkbox, empty, gap, heading, pick_list, quiet, small,
@@ -92,6 +94,8 @@ const MODS_AROUND: f32 = 76.0 + 44.0 + 44.0;
 const WARNING_HEIGHT: f32 = 48.0;
 /// The longest description a mod's row shows, in characters.
 const DESCRIPTION_SHOWN: usize = 64;
+/// How many mods with a newer version the games page names.
+const UPDATES_NAMED: usize = 3;
 /// A name in a list of people.
 const PERSON: f32 = 220.0;
 /// The buttons that add a mod to a game.
@@ -232,7 +236,7 @@ fn window(lobby: &Lobby, size: Size) -> Element<'_, Msg> {
     if let Some(n) = lobby.notice() {
         page = page.push(theme::news(
             row![
-                text(n).width(Fill),
+                selectable(text(n).width(Fill)),
                 quiet("Dismiss").on_press(Msg::DismissNotice)
             ]
             .spacing(GAP * 2.0)
@@ -402,7 +406,7 @@ fn map_missing(lobby: &Lobby) -> Option<Element<'static, Msg>> {
         }
         _ => maps_status(lobby)?,
     };
-    Some(text(why).style(text::warning).into())
+    Some(selectable(text(why).style(text::warning)))
 }
 
 fn leave_button(lobby: &Lobby) -> Element<'_, Msg> {
@@ -786,9 +790,14 @@ fn header(lobby: &Lobby, width: f32) -> Element<'_, Msg> {
             Tab::Settings => ("Settings", Page::Settings),
             Tab::Room => ("Room", Page::Room),
         };
-        let label = match (t, lobby.unread_dms()) {
-            (Tab::Messages, n @ 1..) => format!("{label} ({n})"),
-            _ => label.to_string(),
+        let new = match t {
+            Tab::Mods => lobby.mod_updates().len(),
+            Tab::Messages => lobby.unread_dms(),
+            _ => 0,
+        };
+        let label = match new {
+            0 => label.to_string(),
+            n => format!("{label} ({n})"),
         };
         tabs = tabs.push(
             quiet(label)
@@ -898,7 +907,7 @@ fn version_line(lobby: &Lobby) -> Element<'_, Msg> {
         VersionCheck::Ok(p, v) => format!("{}: btm-playtest {}", p.display(), v.label()),
         VersionCheck::Failed(p, e) => format!("{}: {e}", p.display()),
     };
-    text(t).into()
+    selectable(text(t))
 }
 
 fn npub_line(lobby: &Lobby) -> Element<'_, Msg> {
@@ -1034,13 +1043,16 @@ fn games(lobby: &Lobby, narrow: bool) -> Element<'_, Msg> {
     if let Some(d) = download_line(lobby, false) {
         col = col.push(theme::news(d, narrow));
     }
+    if let Some(updates) = mod_updates(lobby) {
+        col = col.push(theme::news(updates, narrow));
+    }
     let list = lobby.games();
     if let Connection::Failed(e) = lobby.connection() {
         col = col.push(theme::light(
             row![
                 column![
                     heading("Not connected", theme::NAME),
-                    small(e.as_str()),
+                    selectable(small(e.as_str())),
                     small("Check your internet connection, then the relays in Settings."),
                 ]
                 .width(Fill),
@@ -1199,7 +1211,7 @@ fn btm_chooser<'a>(lobby: &'a Lobby, form: &'a HostForm) -> Element<'a, Msg> {
         _ => None,
     };
     if let Some(s) = status {
-        col = col.push(text(s).style(text::secondary));
+        col = col.push(selectable(text(s).style(text::secondary)));
     }
     match &form.btm {
         Some(BtmChoice::Local) => col = col.push(local_build_field(lobby)),
@@ -1221,10 +1233,10 @@ fn btm_chooser<'a>(lobby: &'a Lobby, form: &'a HostForm) -> Element<'a, Msg> {
 fn join_prompt<'a>(lobby: &'a Lobby, p: &'a JoinPrompt, narrow: bool) -> Element<'a, Msg> {
     let mut col = column![theme::light(
         column![
-            text(format!(
+            selectable(text(format!(
                 "This host plays on a build of its own, {}. You need the same one to join.",
                 p.label
-            )),
+            ))),
             local_build_field(lobby),
         ]
         .spacing(GAP),
@@ -1234,7 +1246,7 @@ fn join_prompt<'a>(lobby: &'a Lobby, p: &'a JoinPrompt, narrow: bool) -> Element
         && mine != p.label
     {
         let says = text(format!("Your build is {mine}, not {}.", p.label)).style(text::danger);
-        col = col.push(strip(says, narrow).padding([PAD, 0.0]));
+        col = col.push(strip(selectable(says), narrow).padding([PAD, 0.0]));
     }
     col.into()
 }
@@ -1365,7 +1377,7 @@ fn map_setting<'a>(lobby: &'a Lobby, current: &str, typed: Element<'a, Msg>) -> 
     if lobby.map_list().is_empty() {
         let mut col = column![typed].spacing(4.0);
         if let Some(s) = maps_status(lobby) {
-            let mut status = row![small(s).width(Fill)]
+            let mut status = row![selectable(small(s).width(Fill))]
                 .spacing(GAP * 2.0)
                 .align_y(Alignment::Center);
             if !matches!(lobby.maps(), MapList::Loading(_)) {
@@ -1457,14 +1469,15 @@ fn map_picker<'a>(lobby: &'a Lobby, p: &'a MapPicker, narrow: bool) -> Element<'
         None => strip(small("Pick a map to see more about it."), narrow).into(),
     }];
     if let Some(s) = maps_status(lobby) {
-        col = col.push(strip(text(s), narrow).padding([PAD, 0.0]));
+        col = col.push(strip(selectable(text(s)), narrow).padding([PAD, 0.0]));
     }
     if lobby.is_reading_mod_maps() {
         let reading = strip(text("Reading the maps of the mods…"), narrow);
         col = col.push(reading.padding([PAD, 0.0]));
     } else if let Some(e) = lobby.mod_maps_error() {
         let failed = text(format!("Could not read the maps of the mods: {e}"));
-        col = col.push(strip(failed.style(text::warning), narrow).padding([PAD, 0.0]));
+        let failed = selectable(failed.style(text::warning));
+        col = col.push(strip(failed, narrow).padding([PAD, 0.0]));
     }
     let shown: Vec<&MapInfo> = lobby
         .map_list()
@@ -1577,7 +1590,7 @@ fn ban_picker<'a>(lobby: &'a Lobby, p: &'a BanPicker, narrow: bool) -> Element<'
     let none =
         (shown.is_empty() && !lobby.unit_list().is_empty()).then(|| "No unit matches.".into());
     if let Some(s) = status.or(none) {
-        col = col.push(strip(text(s), narrow).padding([PAD, 0.0]));
+        col = col.push(strip(selectable(text(s)), narrow).padding([PAD, 0.0]));
     }
     let sides = shown.chunk_by(|a, b| a.side == b.side).map(|units| {
         let side = &units[0].side;
@@ -1737,7 +1750,8 @@ fn room(lobby: &Lobby, narrow: bool) -> Element<'_, Msg> {
         news = news.push(theme::light(heading(s, theme::NAME), narrow));
     }
     for w in lobby.btm_warnings() {
-        news = news.push(strip(text(w).style(text::warning), narrow).padding([4.0, 0.0]));
+        let says = selectable(text(w).style(text::warning));
+        news = news.push(strip(says, narrow).padding([4.0, 0.0]));
     }
     for w in lobby.color_warnings() {
         let fix = Msg::FixColors(w.slots.0, w.slots.1);
@@ -1749,7 +1763,8 @@ fn room(lobby: &Lobby, narrow: bool) -> Element<'_, Msg> {
         news = news.push(strip(line, narrow).padding([4.0, 0.0]));
     }
     if let Some(why) = lobby.room_mods_problem() {
-        news = news.push(strip(text(why).style(text::warning), narrow).padding([4.0, 0.0]));
+        let says = selectable(text(why).style(text::warning));
+        news = news.push(strip(says, narrow).padding([4.0, 0.0]));
     }
     if matches!(lobby.session(), Session::Guest(_)) && lobby.can_download_mods() {
         let (says, label) = if lobby.missing_mods().len() == 1 {
@@ -1794,7 +1809,7 @@ fn room(lobby: &Lobby, narrow: bool) -> Element<'_, Msg> {
                     theme::TEXT,
                     line.from
                 ),
-                text(line.text).width(Fill),
+                selectable(text(line.text).width(Fill)),
             ]
             .spacing(GAP),
         );
@@ -2004,7 +2019,7 @@ fn outcome(lobby: &Lobby, narrow: bool) -> Element<'_, Msg> {
         col = col.push(theme::field(
             "What differed",
             "",
-            text(l.trim_end().to_string()),
+            selectable(text(l.trim_end().to_string())),
             narrow,
         ));
     }
@@ -2015,7 +2030,7 @@ fn outcome(lobby: &Lobby, narrow: bool) -> Element<'_, Msg> {
         col = col.push(theme::field(
             "Exit code",
             "",
-            text(code.to_string()),
+            selectable(text(code.to_string())),
             narrow,
         ));
     }
@@ -2032,7 +2047,7 @@ fn outcome(lobby: &Lobby, narrow: bool) -> Element<'_, Msg> {
             .align_y(Alignment::Center);
             strip(line.wrap(), narrow).padding([GAP * 2.0, 0.0])
         });
-    column![theme::light(text(says), narrow)]
+    column![theme::light(selectable(text(says)), narrow)]
         .push(again)
         .push(strip(col, narrow).padding([GAP * 2.0, 0.0]))
         .into()
@@ -2054,7 +2069,7 @@ fn btm_log(log: Option<&BtmLog>) -> Element<'_, Msg> {
                 count(log.errors, "error"),
                 count(log.warnings, "warning")
             )),
-            small(log.path.display().to_string()).wrapping(text::Wrapping::Glyph),
+            selectable(small(log.path.display().to_string()).wrapping(text::Wrapping::Glyph)),
         ]
         .width(Fill),
         quiet("Copy path").on_press(Msg::CopyLogPath)
@@ -2205,7 +2220,7 @@ fn notify_setting(lobby: &Lobby, narrow: bool) -> Option<Element<'static, Msg>> 
             .label("Notify me when I'm in another window")
             .on_toggle(Msg::Notifications),
         small(
-            "Of messages, players who join or ask to, and friends' new games. Not while you play."
+            "Of messages, players who join or ask to, friends' new games and updates of your mods. Not while you play."
         ),
     ]
     .spacing(4.0);
@@ -2232,7 +2247,7 @@ fn settings(lobby: &Lobby, narrow: bool) -> Element<'_, Msg> {
     for r in lobby.relays() {
         relays = relays.push(
             row![
-                text(r.url.clone()),
+                selectable(text(r.url.clone())),
                 if r.connected {
                     small("connected")
                 } else {
@@ -2286,10 +2301,10 @@ fn settings(lobby: &Lobby, narrow: bool) -> Element<'_, Msg> {
         btm_settings(lobby, narrow),
     ]
     .push(update_settings(lobby, narrow))
-    .push(small(format!(
+    .push(selectable(small(format!(
         "Settings are kept in {}",
         lobby.config_dir().display()
-    )))
+    ))))
     .push(
         row![
             small("Powered by Nostr, the open social protocol."),
@@ -2332,6 +2347,32 @@ fn settings(lobby: &Lobby, narrow: bool) -> Element<'_, Msg> {
     .into()
 }
 
+/// Which installed mods have a newer version, when some do.
+fn mod_updates(lobby: &Lobby) -> Option<Element<'_, Msg>> {
+    let (says, label) = match lobby.mod_updates() {
+        [] => return None,
+        [u] => {
+            let version = &u.row.label.version;
+            (format!("{} has an update: {version}", u.name), "See it")
+        }
+        all => {
+            let names: Vec<&str> = all.iter().map(|u| u.name.as_str()).collect();
+            let more = match all.len().saturating_sub(UPDATES_NAMED) {
+                0 => String::new(),
+                n => format!(" and {n} more"),
+            };
+            let names = names[..all.len().min(UPDATES_NAMED)].join(", ");
+            let says = format!("{} of your mods have updates: {names}{more}", all.len());
+            (says, "See them")
+        }
+    };
+    let line = row![
+        text(says).width(Fill).wrapping(text::Wrapping::WordOrGlyph),
+        quiet(label).on_press(act(ModMsg::ShowUpdates)),
+    ];
+    Some(line.spacing(GAP * 2.0).align_y(Alignment::Center).into())
+}
+
 /// An update of the lobby itself, or the offer to install it, when there is one.
 fn own_program(lobby: &Lobby) -> Option<Element<'_, Msg>> {
     match lobby.update_state() {
@@ -2344,7 +2385,7 @@ fn own_program(lobby: &Lobby) -> Option<Element<'_, Msg>> {
 
 fn own_row<'a>(what: String, label: &'a str, on: Option<InstallMsg>) -> iced::widget::Row<'a, Msg> {
     row![
-        text(what).width(Fill),
+        selectable(text(what).width(Fill)),
         quiet(label).on_press_maybe(on.map(Msg::Install))
     ]
     .spacing(GAP * 2.0)
@@ -2364,10 +2405,10 @@ fn update_offer(lobby: &Lobby) -> Option<Element<'_, Msg>> {
             ]
             .spacing(4.0);
             if let Some(e) = failed {
-                col = col.push(
+                col = col.push(selectable(
                     text(format!("Not updated, {mine} is still installed: {e}"))
                         .style(text::danger),
-                );
+                ));
             }
             col.into()
         }
@@ -2413,16 +2454,17 @@ fn install_offer(lobby: &Lobby) -> Option<Element<'_, Msg>> {
         };
         let mut col = column![own_row(what, "Start the installed one", on)].spacing(GAP);
         for path in &report.kept {
-            col = col.push(
+            col = col.push(selectable(
                 text(format!(
                     "{} was there already and isn't btm-lobby's, so it was left as it is.",
                     path.display()
                 ))
                 .style(text::warning),
-            );
+            ));
         }
         for e in &report.failed {
-            col = col.push(text(format!("Could not be written: {e}")).style(text::warning));
+            let says = text(format!("Could not be written: {e}"));
+            col = col.push(selectable(says.style(text::warning)));
         }
         if let Some(line) = &report.path_line {
             col = col
@@ -2432,7 +2474,7 @@ fn install_offer(lobby: &Lobby) -> Option<Element<'_, Msg>> {
                 ))
                 .push(
                     row![
-                        text(line).width(Fill),
+                        selectable(text(line).width(Fill)),
                         quiet("Copy")
                             .on_press(Msg::Install(InstallMsg::CopyPathLine)),
                     ]
@@ -2468,7 +2510,8 @@ fn install_offer(lobby: &Lobby) -> Option<Element<'_, Msg>> {
     ]
     .spacing(4.0);
     if let InstallState::Failed(e) = lobby.install_state() {
-        col = col.push(text(format!("Could not install: {e}")).style(text::danger));
+        let says = text(format!("Could not install: {e}"));
+        col = col.push(selectable(says.style(text::danger)));
     }
     Some(col.into())
 }
@@ -2478,7 +2521,7 @@ fn update_settings(lobby: &Lobby, narrow: bool) -> Option<Element<'_, Msg>> {
         move |col: iced::widget::Column<'static, Msg>| theme::field("Updates", "", col, narrow);
     let copy = lobby.this_copy()?;
     let mut col = column![
-        text(format!("You have btm-lobby {}.", copy.version)),
+        selectable(text(format!("You have btm-lobby {}.", copy.version))),
         checkbox(lobby.settings().check_updates)
             .label("Ask GitHub for a newer btm-lobby when it starts (GitHub sees your IP address)")
             .on_toggle(|on| Msg::Install(InstallMsg::CheckAtStart(on))),
@@ -2533,7 +2576,7 @@ fn btm_settings(lobby: &Lobby, narrow: bool) -> Element<'_, Msg> {
         }
         BtmSettingsState::Loading => col = col.push(text("Asking btm for its settings…")),
         BtmSettingsState::Failed(e) => {
-            col = col.push(text(e.clone()).style(text::danger));
+            col = col.push(selectable(text(e.clone()).style(text::danger)));
         }
         BtmSettingsState::Ready(b) => {
             for s in &b.settings {
@@ -2544,7 +2587,9 @@ fn btm_settings(lobby: &Lobby, narrow: bool) -> Element<'_, Msg> {
                     button("Save btm settings")
                         .on_press_maybe(lobby.has_btm_changes().then_some(Msg::SaveBtmSettings)),
                 )
-                .push(text(format!("Kept in {}", b.path.display())).style(text::secondary));
+                .push(selectable(
+                    text(format!("Kept in {}", b.path.display())).style(text::secondary),
+                ));
         }
     }
     theme::field("In the game", "btm's own settings", col, narrow)
@@ -2629,7 +2674,7 @@ fn mod_author(lobby: &Lobby, l: &ModLabel) -> Element<'static, Msg> {
         mod_publisher(lobby, l)
     };
     line.push(by)
-        .push(text(l.digest.short()).style(text::secondary))
+        .push(selectable(text(l.digest.short()).style(text::secondary)))
         .wrap()
         .into()
 }
@@ -2652,7 +2697,8 @@ fn mods(lobby: &Lobby, narrow: bool, height: f32) -> Element<'_, Msg> {
         .push((!choosing).then(|| strip(packs::switch(lobby), narrow).padding([4.0, 0.0])))
         .push(strip(mod_filter(lobby, narrow), narrow).padding([4.0, 0.0]));
     if let Some(e) = lobby.mods_problem() {
-        col = col.push(strip(text(e).style(text::danger), narrow).padding([GAP, 0.0]));
+        let says = selectable(text(e).style(text::danger));
+        col = col.push(strip(says, narrow).padding([GAP, 0.0]));
     }
     let rows = lobby.mod_rows();
     if rows.is_empty() {
@@ -2856,8 +2902,11 @@ fn row_publisher(lobby: &Lobby, r: &ModRow) -> Element<'static, Msg> {
 fn asked_to_uninstall(lobby: &Lobby, r: &ModRow) -> Option<Element<'static, Msg>> {
     let (d, again) = lobby.uninstalling()?;
     let this = d == r.label.digest || r.copies.contains(&d);
-    (this && !lobby.can_edit_mods())
-        .then(|| uninstall_question(lobby, row_title(lobby, r), r.copies.len(), again))
+    (this && !lobby.can_edit_mods()).then(|| {
+        // the row of a newer version doesn't say how many older ones are here
+        let copies = r.copies.len().max(lobby.uninstall_count());
+        uninstall_question(lobby, row_title(lobby, r), copies, again)
+    })
 }
 
 /// What the player can do with a mod: put it in the game they are setting up, or else install
@@ -2875,7 +2924,11 @@ fn mod_actions(lobby: &Lobby, r: &ModRow) -> Element<'static, Msg> {
             .into(),
     };
     let ask = (r.offer != Offer::Install).then(|| {
-        let label = if r.copies.len() > 1 {
+        let several = match r.copies.len() {
+            0 => lobby.uninstalls(&r.label.digest) > 1,
+            n => n > 1,
+        };
+        let label = if several {
             "Uninstall all"
         } else {
             "Uninstall"
@@ -3169,7 +3222,7 @@ fn publish_as<'a>(lobby: &Lobby, f: &PublishForm) -> Element<'a, Msg> {
 
 /// What the link led to: the mod, and where players will get it.
 fn linked_mod<'a>(l: &'a LinkedMod, f: &'a PublishForm) -> Element<'a, Msg> {
-    let line = |s: String| text(s).style(text::secondary);
+    let line = |s: String| selectable(text(s).style(text::secondary));
     let mut col = column![text(format!("{} {}", l.name, l.version))].spacing(4.0);
     if !l.description.is_empty() {
         col = col.push(text(&f.description));
@@ -3196,24 +3249,24 @@ fn linked_mod<'a>(l: &'a LinkedMod, f: &'a PublishForm) -> Element<'a, Msg> {
         col = col.push(line(format!("Files: {}", f.base)));
     }
     if let Some(e) = &l.unsearched {
-        col = col.push(
+        col = col.push(selectable(
             text(format!(
                 "Could not look for the files in the repository's releases ({e}). That only matters if some are not in the folder."
             ))
             .style(text::warning),
-        );
+        ));
     }
     if !l.missing.is_empty() {
         let mut names = l.missing[..l.missing.len().min(3)].join(", ");
         if l.missing.len() > 3 {
             names.push_str(&format!(" and {} more", l.missing.len() - 3));
         }
-        col = col.push(
+        col = col.push(selectable(
             text(format!(
                 "The release has no file with the digest of: {names}. Attach the exact files the manifest was made with and look up again, or enter by hand the folder they are in."
             ))
             .style(text::danger),
-        );
+        ));
     }
     col.into()
 }
@@ -3255,15 +3308,19 @@ fn mod_prompt<'a>(lobby: &'a Lobby, p: &'a ModPrompt, narrow: bool) -> Element<'
         };
         if let Some(s) = state {
             let failed = matches!(m.state, ModState::Failed(_) | ModState::NoSource);
-            card = card.push(text(s).style(if failed { text::danger } else { text::default }));
+            let says = text(s).style(if failed { text::danger } else { text::default });
+            card = card.push(selectable(says));
         }
         if !matches!(m.state, ModState::Downloaded | ModState::NoSource) {
             for s in m.sources() {
                 card = card.push(
-                    row![text(s.host).size(15), text(s.detail).style(text::secondary)]
-                        .spacing(GAP)
-                        .align_y(Alignment::Center)
-                        .wrap(),
+                    row![
+                        selectable(text(s.host).size(15)),
+                        selectable(text(s.detail).style(text::secondary)),
+                    ]
+                    .spacing(GAP)
+                    .align_y(Alignment::Center)
+                    .wrap(),
                 );
             }
         }
@@ -3332,7 +3389,7 @@ fn room_mods(lobby: &Lobby) -> Element<'_, Msg> {
     if controls && (count > 0 || problem.is_some()) {
         col = col.push(theme::faint_rule());
     }
-    col = col.push(problem.map(|why| text(why).style(text::warning)));
+    col = col.push(problem.map(|why| selectable(text(why).style(text::warning))));
     for (i, r) in rows.into_iter().enumerate() {
         if i > 0 {
             col = col.push(theme::faint_rule());
