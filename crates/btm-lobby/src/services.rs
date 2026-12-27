@@ -781,7 +781,9 @@ impl Services {
                 let (p, m) = (program.clone(), set.clone());
                 let quit = CancelOnDrop::default();
                 let cancel = quit.0.clone();
-                let result = blocking(move || check_set(&p, &m, false, &cancel)).await;
+                let store = s.store().ok();
+                let check = move || check_set(store.as_ref(), &p, &m, false, &cancel);
+                let result = blocking(check).await;
                 mods(ModMsg::SetChecked {
                     program,
                     set,
@@ -1224,7 +1226,7 @@ impl Services {
                     let _quit = quit;
                     let s2 = s.clone();
                     let result = blocking(move || {
-                        check_single(&launch, &cancel)?;
+                        check_single(s2.store().ok().as_ref(), &launch, &cancel)?;
                         let running = launch.spawn(&s2.inner.logs).map_err(|e| e.to_string())?;
                         *s2.inner.btm.lock().unwrap() = Some(Arc::new(Mutex::new(running)));
                         Ok(())
@@ -1514,7 +1516,7 @@ async fn publish_pack(
     let bans: Vec<String> = pack.mods.iter().flat_map(|m| m.bans.clone()).collect();
     let check = blocking(move || {
         crate::units::keep_ban_mod(&store, &bans)?;
-        check_set(&what.program, &what.set, false, &cancel)
+        check_set(Some(&store), &what.program, &what.set, false, &cancel)
     });
     let checked = check.await?;
     checked.map_err(|e| format!("btm refuses these mods: {e}"))?;
@@ -1536,27 +1538,39 @@ async fn publish_pack(
     Ok(PublishAnswer::Done(Box::new(pack)))
 }
 
+/// What btm says of a set of mods. When it refuses them, `store` hashes their files again the
+/// next time, as a file may have changed without looking it (docs/DESIGN.md 7.1).
 fn check_set(
+    store: Option<&Store>,
     program: &Path,
     set: &ModSet,
     alone: bool,
     cancel: &AtomicBool,
 ) -> Result<Result<(), String>, String> {
-    lobby_net::btm_check_mods(program, set, cancel)
+    let answer = lobby_net::btm_check_mods(program, set, cancel)
         .map_err(|e| e.to_string())
-        .and_then(|j| interfaces::set_refusal(&j, alone))
+        .and_then(|j| interfaces::set_refusal(&j, alone));
+    if let (Some(store), Ok(Err(_))) = (store, &answer) {
+        let mods = set.mods.iter().filter_map(|m| m.digest.parse().ok());
+        store.check_again(&mods.collect::<Vec<_>>());
+    }
+    answer
 }
 
 /// Why btm would refuse the mods of a single-player game: started with them, it would only say so
 /// in its log.
-fn check_single(launch: &SingleLaunch, cancel: &AtomicBool) -> Result<(), String> {
+fn check_single(
+    store: Option<&Store>,
+    launch: &SingleLaunch,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
     if launch.mods.mods.is_empty() {
         return Ok(());
     }
     if mod_support(&launch.btm)?.is_none() {
         return Err("this build can't play mods.".into());
     }
-    check_set(&launch.btm, &launch.mods, true, cancel)?
+    check_set(store, &launch.btm, &launch.mods, true, cancel)?
         .map_err(|e| format!("it refuses these mods: {e}"))
 }
 
