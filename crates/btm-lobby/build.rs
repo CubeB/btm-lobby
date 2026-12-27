@@ -1,6 +1,8 @@
 //! Records the version `--version` shows, as `BTM_LOBBY_VERSION`: the variable `BTM_LOBBY_VERSION` when it is set (the release
 //! workflow sets it from the tag), else the release tag (`v1.2.3`) at HEAD, else the latest release tag before HEAD with `-dev`,
 //! else the crate's version with `-dev`. A leading `v` is dropped.
+//!
+//! Gives the Windows program its icon, which Explorer, the Start menu and the taskbar show.
 use std::path::Path;
 use std::process::Command;
 
@@ -12,7 +14,21 @@ fn git(args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// Puts the icon in the program. Only for the MSVC target, which the releases are built for: the GNU one needs a `windres`,
+/// which a `cargo check` from Linux has no use for.
+fn embed_icon() {
+    println!("cargo:rerun-if-changed=assets/btm-lobby.ico");
+    let target = |name: &str| std::env::var(name).unwrap_or_default();
+    if target("CARGO_CFG_TARGET_OS") == "windows" && target("CARGO_CFG_TARGET_ENV") == "msvc" {
+        winresource::WindowsResource::new()
+            .set_icon("assets/btm-lobby.ico")
+            .compile()
+            .expect("the program's icon");
+    }
+}
+
 fn main() {
+    embed_icon();
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=BTM_LOBBY_VERSION");
     // the workflow sets it empty on builds that are not of a tag

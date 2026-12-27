@@ -223,6 +223,19 @@ fn platform_settings() -> window::settings::PlatformSpecific {
     Default::default()
 }
 
+/// The icon of the window's title bar and taskbar button, which Windows doesn't take from the program.
+#[cfg(windows)]
+fn window_icon() -> Option<window::Icon> {
+    let (px, width, height) = worlds::decode(include_bytes!("../assets/btm-lobby.png"));
+    window::icon::from_rgba(px, width, height).ok()
+}
+
+/// Linux finds it by the application id, and macOS shows none.
+#[cfg(not(windows))]
+fn window_icon() -> Option<window::Icon> {
+    None
+}
+
 fn main() -> iced::Result {
     if std::env::args().nth(1).as_deref() == Some("--version") {
         println!("btm-lobby {}", env!("BTM_LOBBY_VERSION"));
@@ -259,6 +272,7 @@ fn main() -> iced::Result {
     .window(window::Settings {
         size: Size::new(860.0, 640.0),
         min_size: Some(Size::new(360.0, 320.0)),
+        icon: window_icon(),
         platform_specific: platform_settings(),
         ..window::Settings::default()
     })
@@ -268,6 +282,25 @@ fn main() -> iced::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn the_window_has_an_icon() {
+        assert!(window_icon().is_some());
+    }
+
+    #[cfg(target_env = "msvc")]
+    #[test]
+    fn the_program_holds_its_icon() {
+        // the largest picture of the icon is kept as it is, a PNG
+        let ico = include_bytes!("../assets/btm-lobby.ico");
+        let at = ico.windows(8).rposition(|w| w == b"\x89PNG\r\n\x1a\n");
+        let largest = &ico[at.expect("a PNG in the icon")..];
+        let program = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        let found = program.windows(largest.len()).filter(|w| *w == largest);
+        // one is this test's own copy of the file
+        assert_eq!(found.count(), 2);
+    }
 
     #[test]
     fn an_import_starts_the_lobby_anew_as_the_other_account() {
