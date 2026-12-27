@@ -118,6 +118,8 @@ pub struct LobbyClient {
     settle_by: Instant,
     keys: Keys,
     contacts: Arc<Mutex<Option<Event>>>,
+    /// Held through a follow or unfollow, so that two at once don't start from the same list.
+    following: Arc<tokio::sync::Mutex<()>>,
     /// The player's own profile as last published, held through a change.
     profile: Arc<tokio::sync::Mutex<Option<Event>>>,
     /// How many changes of the profile were asked for.
@@ -188,6 +190,7 @@ impl LobbyClient {
             settle_by,
             keys: identity.keys().clone(),
             contacts: Arc::new(Mutex::new(None)),
+            following: Arc::default(),
             profile: Arc::default(),
             profile_asked: Arc::default(),
             marks: Arc::default(),
@@ -388,7 +391,7 @@ impl LobbyClient {
         let filter = Filter::new()
             .kind(Kind::Metadata)
             .authors(pubkeys.iter().copied());
-        Ok(newest_by_author(self.fetch(filter).await?)
+        Ok(newest_by_author(self.fetch_asked(filter).await?)
             .into_iter()
             .filter_map(|(pubkey, event)| {
                 let meta = Metadata::from_json(&event.content).ok()?;
@@ -556,8 +559,10 @@ impl LobbyClient {
             .kind(Kind::ContactList)
             .pubkey(pubkey)
             .limit(PEOPLE_MAX);
-        let (mut events, all) = self.ask_some(tagged, usize::MAX).await?;
+        let (mut events, all) = self.ask_some(tagged.clone(), usize::MAX).await?;
         let more = !all || events.len() >= PEOPLE_MAX;
+        // only now: a relay's limit counts what it sends, also what wasn't asked for
+        events.retain(|e| tagged.match_event(e, Default::default()));
         events.sort_by_key(|e| std::cmp::Reverse(e.created_at));
         events.truncate(PEOPLE_MAX);
         let mut keys = self.still_following(pubkey, events).await?;
@@ -589,6 +594,7 @@ impl LobbyClient {
     /// Adds `pubkey` to the follow list, keeping everything else in it (other clients' tags
     /// and content). Refused when no relay answered, since the list could not be read.
     pub async fn follow(&self, pubkey: PublicKey) -> Result<()> {
+        let _turn = self.following.lock().await;
         let list = self.contact_list().await?;
         if list
             .as_ref()
@@ -607,6 +613,7 @@ impl LobbyClient {
     /// Removes `pubkey` from the follow list, keeping everything else in it. Refused when no
     /// relay answered.
     pub async fn unfollow(&self, pubkey: PublicKey) -> Result<()> {
+        let _turn = self.following.lock().await;
         let Some(list) = self.contact_list().await? else {
             return Ok(());
         };
@@ -781,7 +788,7 @@ impl LobbyClient {
         let filter = Filter::new()
             .kind(Kind::BlossomServerList)
             .authors(authors.iter().copied());
-        Ok(newest_by_author(self.fetch(filter).await?)
+        Ok(newest_by_author(self.fetch_asked(filter).await?)
             .into_iter()
             .map(|(pubkey, event)| {
                 let servers = event
@@ -805,7 +812,7 @@ impl LobbyClient {
         let now = Timestamp::now();
         // relays keep the listing with the later created_at, as with the follow list
         let listing_at = self
-            .fetch(filter)
+            .fetch_asked(filter)
             .await?
             .iter()
             .map(|e| e.created_at + 1)
@@ -977,8 +984,9 @@ impl LobbyClient {
         let filter = Filter::new()
             .kind(Kind::ContactList)
             .authors(players.iter().copied());
-        let (events, _) = self.ask_some(filter, usize::MAX).await?;
-        let lists = newest_by_author(events.into_iter().filter(|e| players.contains(&e.pubkey)));
+        let (events, _) = self.ask_some(filter.clone(), usize::MAX).await?;
+        let asked = |e: &Event| filter.match_event(e, Default::default());
+        let lists = newest_by_author(events.into_iter().filter(asked));
         Ok(lists
             .values()
             .flat_map(|e| e.tags.public_keys().take(CIRCLE_FOLLOWS_MAX))
@@ -1368,6 +1376,13 @@ impl LobbyClient {
             .await?
             .into_iter()
             .collect())
+    }
+
+    /// `fetch`, without what wasn't asked for: a relay can send any signed event to any question.
+    async fn fetch_asked(&self, filter: Filter) -> Result<Vec<Event>> {
+        let mut events = self.fetch(filter.clone()).await?;
+        events.retain(|e| filter.match_event(e, Default::default()));
+        Ok(events)
     }
 
     async fn publish(&self, event: &Event) -> Result<()> {
