@@ -5069,6 +5069,38 @@ fn a_guest_is_ready_once_its_own_btm_takes_the_mods() {
 }
 
 #[test]
+fn mods_btm_refused_are_checked_again_once_a_damaged_one_is_replaced() {
+    let (mut w, hk, gk) = seated();
+    let (keys, cobs) = (a_mod("Keys", "0.2"), a_mod("Cobs", "1"));
+    w.send(hk, scanned(&[&keys, &cobs]));
+    w.send(hk, Msg::Mods(ModMsg::Add(keys.digest)));
+    w.send(hk, Msg::Mods(ModMsg::Add(cobs.digest)));
+    w.send(gk, plays_mods());
+    w.send(gk, scanned(&[&keys, &cobs]));
+    let set = sets_to_check(&w.take(&gk)).remove(0);
+
+    w.send(
+        gk,
+        set_checked(&set, Ok(Err("a part doesn't match".into()))),
+    );
+    assert!(kinds(&w.take(&gk)).contains(&"mods"), "read the store");
+    // a scan that finds nothing amiss leaves the refusal, and doesn't ask btm again
+    w.send(gk, scanned(&[&keys, &cobs]));
+    assert!(sets_to_check(&w.take(&gk)).is_empty());
+    let why = w.get(&gk).room_mods_problem().unwrap();
+    assert!(why.contains("doesn't match"), "{why}");
+
+    w.send(gk, scanned(&[&keys]));
+    assert!(w.get(&gk).can_download_mods(), "the damaged one is offered");
+    w.send(gk, scanned(&[&keys, &cobs]));
+    let again = sets_to_check(&w.take(&gk)).remove(0);
+    assert_eq!(again, set);
+    w.send(gk, set_checked(&again, Ok(Ok(()))));
+    assert_eq!(w.get(&gk).room_mods_problem(), None);
+    assert!(guest_ready(&w, &gk));
+}
+
+#[test]
 fn a_mod_is_judged_by_the_rooms_btm() {
     let (mut w, hk, _) = seated();
     let later = asking("Later", r#""requires": {"client_lua": 1}"#);

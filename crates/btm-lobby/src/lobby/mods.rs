@@ -2383,6 +2383,12 @@ impl Lobby {
                     return vec![self.scan_mods()];
                 }
                 self.mods.fresh = true;
+                // a refusal of mods that were then lacking a file says nothing once they are whole
+                if !self.missing_mods().is_empty() {
+                    self.mods
+                        .checked
+                        .take_if(|(_, _, r)| matches!(r, Ok(Err(_))));
+                }
                 let mut fx = self.tell_mods_ready();
                 let updates = self.ask_updates();
                 if self.can_edit_mods()
@@ -2486,11 +2492,17 @@ impl Lobby {
                     return Vec::new();
                 }
                 let failed = result.is_err();
+                let refused = matches!(result, Ok(Err(_)));
                 let current = self.set_to_check();
                 if current.is_some_and(|(p, s)| p == program && s == set) {
                     self.mods.checked = Some((program, set, result));
                     if failed {
                         return Vec::new();
+                    }
+                    // btm may have found a file damaged: the store is read again, so that the
+                    // lobby notices too and offers the mod for download
+                    if refused {
+                        return vec![self.scan_mods()];
                     }
                 }
                 return self.tell_mods_ready();
