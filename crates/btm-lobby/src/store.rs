@@ -435,6 +435,8 @@ mod tests {
             assert!(later.checked.is(&d, stamp));
         }
         // Only Unix can see this change: elsewhere it shows that the bytes aren't read.
+        // An older Linux gives writes within a tick of its clock the same change time.
+        std::thread::sleep(std::time::Duration::from_millis(50));
         tamper(&later.path_of(&found));
         assert_eq!(later.has(&found), !cfg!(unix));
     }

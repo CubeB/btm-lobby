@@ -1104,7 +1104,9 @@ impl<'a> Fetcher<'a> {
             f.store.put(bytes).map_err(Miss::Stop)?;
             Ok((digest, m, readme))
         };
-        let (digest, m, readme) = run(self, &mut bytes).map_err(|e: Miss| e.to_string())?;
+        let found = run(self, &mut bytes);
+        self.store.save_checked();
+        let (digest, m, readme) = found.map_err(|e: Miss| e.to_string())?;
         Ok(ModDraft {
             mod_id: r.mod_id.clone(),
             digest,
