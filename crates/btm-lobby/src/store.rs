@@ -19,6 +19,10 @@ use checked::{Checked, Stamp};
 pub const STORE_ENV: &str = "BTM_MOD_STORE";
 /// The largest manifest.
 pub const MANIFEST_MAX: u64 = 1 << 20;
+/// The most threads that look at files of the store at once.
+const LOOKERS: usize = 8;
+/// Fewer than this are not worth a thread.
+const EACH_THREAD: usize = 16;
 
 /// A mod the store has every file of, with a manifest btm takes.
 #[derive(Debug, Clone, PartialEq)]
@@ -58,6 +62,38 @@ pub fn sha256(bytes: &[u8]) -> Digest {
     let mut h = Hasher::new();
     h.update(bytes);
     h.finish()
+}
+
+/// `f` of each item, in their order, several at a time: what a scan waits for is mostly the
+/// system opening files and saying how they look, one after another.
+fn each<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let alone = |some: &[T]| some.iter().map(&f).collect::<Vec<R>>();
+    if items.len() < 2 * EACH_THREAD {
+        return alone(items);
+    }
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    let threads = cores.min(LOOKERS).min(items.len() / EACH_THREAD);
+    if threads < 2 {
+        return alone(items);
+    }
+    let alone = &alone;
+    std::thread::scope(|scope| {
+        let working: Vec<_> = items
+            .chunks(items.len().div_ceil(threads))
+            .map(|some| {
+                let thread = std::thread::Builder::new().spawn_scoped(scope, move || alone(some));
+                (some, thread)
+            })
+            .collect();
+        working
+            .into_iter()
+            .flat_map(|(some, thread)| match thread {
+                Ok(t) => t.join().unwrap_or_else(|e| std::panic::resume_unwind(e)),
+                // the system has no thread to give
+                Err(_) => alone(some),
+            })
+            .collect()
+    })
 }
 
 fn env(k: &str) -> Option<PathBuf> {
@@ -122,6 +158,11 @@ impl Store {
         self.root.join("blobs").join(&hex[..2]).join(hex)
     }
 
+    /// Whether the file looks as it did when its bytes were last seen to have this digest.
+    fn looks_checked(&self, d: &Digest) -> bool {
+        Stamp::of(&self.path_of(d)).is_some_and(|now| self.checked.is(d, now))
+    }
+
     /// Whether the store has the file and its bytes have its digest. They aren't read again
     /// while the file looks as it did when they were.
     pub fn has(&self, d: &Digest) -> bool {
@@ -175,10 +216,13 @@ impl Store {
     /// The mod of that manifest digest, when all of it is here.
     pub fn installed(&self, d: &Digest) -> Option<InstalledMod> {
         let manifest = manifest::read_checked(&self.small_file(d)?).ok()?;
+        // the files that look as checked first, at once; the others are read one after another
+        let checked = each(&manifest.parts, |p| self.looks_checked(&p.digest));
         manifest
             .parts
             .iter()
-            .all(|p| self.has(&p.digest))
+            .zip(checked)
+            .all(|(p, checked)| checked || self.has(&p.digest))
             .then(|| InstalledMod {
                 digest: *d,
                 manifest: Arc::new(manifest),
@@ -186,18 +230,23 @@ impl Store {
     }
 
     /// The files that could be manifests.
-    fn json_files(&self) -> impl Iterator<Item = Digest> + '_ {
+    fn json_files(&self) -> impl Iterator<Item = Digest> {
         let entries = |dir: &Path| {
             fs::read_dir(dir)
                 .into_iter()
                 .flatten()
                 .filter_map(Result::ok)
         };
-        entries(&self.root.join("blobs"))
-            .flat_map(move |d| entries(&d.path()))
+        let small: Vec<Digest> = entries(&self.root.join("blobs"))
+            .flat_map(|d| entries(&d.path()))
             .filter(|f| f.metadata().is_ok_and(|m| m.len() <= MANIFEST_MAX))
-            .filter_map(|f| f.file_name().to_str()?.parse::<Digest>().ok())
-            .filter(|d| self.looks_like_json(d))
+            .filter_map(|f| f.file_name().to_str()?.parse().ok())
+            .collect();
+        let json = each(&small, |d| self.looks_like_json(d));
+        small
+            .into_iter()
+            .zip(json)
+            .filter_map(|(d, json)| json.then_some(d))
     }
 
     /// Deletes these mods, and the files of theirs that no other manifest names.
@@ -217,7 +266,12 @@ impl Store {
         }
         // by their text, as a manifest this lobby can't read may name them too
         for d in self.json_files() {
-            let text = fs::read(self.path_of(&d)).map_err(|e| e.to_string())?;
+            let text = match fs::read(self.path_of(&d)) {
+                Ok(text) => text,
+                // gone since it was listed: it names nothing any more
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.to_string()),
+            };
             let text = String::from_utf8_lossy(&text);
             parts.retain(|p| *p != d && !text.contains(&p.to_string()));
         }
@@ -392,6 +446,40 @@ mod tests {
                 .is_file()
         );
         assert_eq!(fs::read_dir(dir.path().join("tmp")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn many_files_are_looked_at_as_each_on_its_own() {
+        let items: Vec<usize> = (0..1000).collect();
+        assert_eq!(
+            each(&items, |i| i * 2),
+            (0..2000).step_by(2).collect::<Vec<_>>()
+        );
+        assert_eq!(each(&items[..3], |i| *i), [0, 1, 2]);
+
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::at(dir.path());
+        let parts: Vec<Digest> = (0..100)
+            .map(|i| s.put(format!("return {i}").as_bytes()).unwrap())
+            .collect();
+        let list: Vec<String> = parts
+            .iter()
+            .enumerate()
+            .map(|(i, d)| format!(r#"{{"kind": "lua", "digest": "{d}", "name": "{i}.lua"}}"#))
+            .collect();
+        let json = format!(
+            r#"{{"format": 1, "name": "M", "version": "1", "parts": [{}]}}"#,
+            list.join(", ")
+        );
+        let m = s.put(json.as_bytes()).unwrap();
+        assert_eq!(s.scan()[0].digest, m);
+        // one changed, then missing, among many that look as checked
+        fs::write(s.path_of(&parts[77]), b"return something else").unwrap();
+        assert!(s.scan().is_empty());
+        fs::remove_file(s.path_of(&parts[77])).unwrap();
+        assert!(s.scan().is_empty());
+        s.put(b"return 77").unwrap();
+        assert_eq!(s.scan().len(), 1);
     }
 
     #[test]
