@@ -1,7 +1,7 @@
 //! Against a real relay: set BTM_LOBBY_TEST_RELAY=ws://127.0.0.1:7777 (dev/relay.sh start).
 
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::{Stream, StreamExt};
 use lobby_core::client::{COMMENTS_MAX, PEOPLE_MAX, Updates};
@@ -407,6 +407,32 @@ async fn a_name_leaves_the_rest_of_a_profile_as_it_was() {
     let me = a.identity.public_key();
     let shown = a.client.profiles(&[me]).await.unwrap()[&me].name.clone();
     assert_eq!(shown.as_deref(), Some("new"), "not the display name");
+}
+
+#[tokio::test]
+async fn a_relay_that_says_nothing_holds_connecting_up_only_briefly() {
+    let Some(relay) = relay() else { return };
+    let a = player(&relay).await;
+    // takes connections and never answers them
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("ws://{}", silent.local_addr().unwrap());
+    let started = Instant::now();
+    let client = LobbyClient::connect(&a.identity, &[relay, url])
+        .await
+        .unwrap();
+    let took = started.elapsed();
+    assert!(
+        took >= Duration::from_secs(1) && took < Duration::from_secs(4),
+        "{took:?}"
+    );
+    assert_eq!(
+        client.relays().await.iter().filter(|r| r.connected).count(),
+        1
+    );
+    // a list that may replace another waits for the slow one as long as connecting used to
+    client.follows().await.unwrap();
+    let waited = started.elapsed();
+    assert!(waited >= Duration::from_secs(5), "{waited:?}");
 }
 
 #[tokio::test]

@@ -20,6 +20,8 @@ MVP: internet play, friends, room chat, direct messages (2.6), mods (7). Not in 
 
 ## 2. Nostr protocol (lobby-core)
 
+**Connecting** waits for every relay, up to 5 s, but once one has connected only 1 s more, so that a relay that is down doesn't keep the list of games back. Subscriptions start then and reach the others as they connect. Whatever is asked or published once still waits for every relay until the 5 s are over, so that it goes to the same relays, and a list that replaces another isn't made without the one of a slower relay that connects within them.
+
 Constants live in `lobby_core::protocol`. All JSON has `"v": 1`; an unknown `v` or `type` is ignored.
 
 Text another player wrote (seat and `join` names, titles, maps, chat, profile names) loses its control, format and bidi characters (`lobby_core::text`) and is cut to its limit when it is parsed: names 12 characters, titles and maps 64, chat 500, direct messages 1000, profile names 32. A direct message keeps its line ends and tabs, but no empty lines. The host cleans its own title, map and names the same way.

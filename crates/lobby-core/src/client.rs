@@ -8,7 +8,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::{Stream, StreamExt};
 use nostr::prelude::{
@@ -39,6 +39,9 @@ use crate::text::clean_text;
 use crate::users::{self, USER_TAG, is_user_note, user_kind};
 
 const CONNECT_WAIT: Duration = Duration::from_secs(5);
+/// How much longer the other relays are waited for once one has connected.
+const CONNECT_GRACE: Duration = Duration::from_secs(1);
+const CONNECT_POLL: Duration = Duration::from_millis(20);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(8);
 const SEEN_MAX: usize = 10_000;
 const AUTH_RETRIES: u32 = 5;
@@ -111,6 +114,8 @@ pub struct RelayState {
 #[derive(Clone)]
 pub struct LobbyClient {
     client: Client,
+    /// When the relays that were slow to connect are no longer waited for.
+    settle_by: Instant,
     keys: Keys,
     contacts: Arc<Mutex<Option<Event>>>,
     /// The player's own profile as last published, held through a change.
@@ -124,6 +129,30 @@ pub struct LobbyClient {
     comment_votes: Arc<tokio::sync::Mutex<HashMap<EventId, u64>>>,
 }
 
+/// Until every relay is connected or `deadline` has passed, or, with a `grace`, that long after
+/// the first one is.
+async fn wait_for_relays(client: &Client, deadline: Instant, grace: Option<Duration>) {
+    let mut first = None;
+    while Instant::now() < deadline {
+        let relays = client.relays().await;
+        let connected = relays
+            .values()
+            .filter(|r| r.status().is_connected())
+            .count();
+        if connected == relays.len() {
+            return;
+        }
+        let since = (connected > 0).then(|| *first.get_or_insert_with(Instant::now));
+        if since
+            .zip(grace)
+            .is_some_and(|(at, grace)| at.elapsed() >= grace)
+        {
+            return;
+        }
+        tokio::time::sleep(CONNECT_POLL).await;
+    }
+}
+
 impl std::fmt::Debug for LobbyClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LobbyClient")
@@ -133,7 +162,10 @@ impl std::fmt::Debug for LobbyClient {
 }
 
 impl LobbyClient {
-    /// Adds the relays and connects, waiting a few seconds for them.
+    /// Adds the relays and connects. Waits for all of them, but once one has connected no more
+    /// than a moment for the rest, so that a relay that is down doesn't hold the lobby up. Those
+    /// keep connecting: subscriptions reach them when they do, and everything else is asked or
+    /// published only once they have had their time (see `settled`).
     pub async fn connect(identity: &Identity, relays: &[String]) -> Result<Self> {
         if relays.is_empty() {
             return Err(Error::NoRelays);
@@ -148,9 +180,12 @@ impl LobbyClient {
         for url in relays {
             client.add_relay(url.as_str()).await?;
         }
-        client.connect().and_wait(CONNECT_WAIT).await;
+        let settle_by = Instant::now() + CONNECT_WAIT;
+        client.connect().await;
+        wait_for_relays(&client, settle_by, Some(CONNECT_GRACE)).await;
         Ok(Self {
             client,
+            settle_by,
             keys: identity.keys().clone(),
             contacts: Arc::new(Mutex::new(None)),
             profile: Arc::default(),
@@ -162,6 +197,13 @@ impl LobbyClient {
 
     pub fn public_key(&self) -> PublicKey {
         self.keys.public_key()
+    }
+
+    /// Waits for the relays that `connect` didn't, for as long as it would have. What is asked
+    /// once goes to the relays connected by then, and a list that replaces another must not miss
+    /// the one that a relay has which connects within that time.
+    async fn settled(&self) {
+        wait_for_relays(&self.client, self.settle_by, None).await;
     }
 
     pub async fn relays(&self) -> Vec<RelayState> {
@@ -278,6 +320,7 @@ impl LobbyClient {
     /// The direct messages the relays still have, and whether every relay gave all of its own. An
     /// error when no relay answered.
     pub async fn dm_history(&self) -> Result<(Vec<Dm>, bool)> {
+        self.settled().await;
         let relays = self.client.relays().await;
         let answers = futures::future::join_all(relays.into_iter().map(|(url, r)| async move {
             for _ in 0..HISTORY_TRIES {
@@ -449,6 +492,7 @@ impl LobbyClient {
     /// Whether each of these players has ever opened the lobby. Those the relays have no note of
     /// are left out unless every relay of the player's is connected and gave its whole answer.
     pub async fn lobby_users(&self, players: &[PublicKey]) -> HashMap<PublicKey, bool> {
+        self.settled().await;
         let all_up = self.relays().await.iter().all(|r| r.connected);
         let chunks: Vec<Vec<PublicKey>> = players.chunks(USERS_ASKED).map(<[_]>::to_vec).collect();
         let asked = futures::stream::iter(chunks)
@@ -977,6 +1021,7 @@ impl LobbyClient {
     /// The events of `filter`, asking each relay for older ones until it has no more: how many it
     /// sends at once is up to the relay. `None` when no relay answered.
     async fn pages(&self, filter: Filter) -> Option<Vec<Event>> {
+        self.settled().await;
         let relays = self.client.relays().await;
         let connected = relays
             .into_iter()
@@ -1227,6 +1272,7 @@ impl LobbyClient {
     }
 
     async fn query_at(&self, target: ReqTarget<'_>, max: usize) -> Answer {
+        self.settled().await;
         let id = SubscriptionId::generate();
         // Listen before subscribing so nothing sent in between is missed.
         let mut notifications = self.client.notifications();
@@ -1314,6 +1360,7 @@ impl LobbyClient {
     }
 
     async fn fetch(&self, filter: Filter) -> Result<Vec<Event>> {
+        self.settled().await;
         Ok(self
             .client
             .fetch_events(filter)
@@ -1324,6 +1371,7 @@ impl LobbyClient {
     }
 
     async fn publish(&self, event: &Event) -> Result<()> {
+        self.settled().await;
         let output = self.client.send_event(event).await?;
         if output.success.is_empty() {
             let reasons: Vec<String> = output
