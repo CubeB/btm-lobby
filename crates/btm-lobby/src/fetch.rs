@@ -1042,7 +1042,10 @@ impl<'a> Fetcher<'a> {
             f.store.put(&bytes).map_err(Miss::Stop)?;
             Ok(m)
         };
-        match run(self) {
+        let fetched = run(self);
+        // what came of a mod that failed is kept too
+        self.store.save_checked();
+        match fetched {
             Ok(m) => Ok(InstalledMod {
                 digest: *d,
                 manifest: Arc::new(m),
@@ -1101,7 +1104,9 @@ impl<'a> Fetcher<'a> {
             f.store.put(bytes).map_err(Miss::Stop)?;
             Ok((digest, m, readme))
         };
-        let (digest, m, readme) = run(self, &mut bytes).map_err(|e: Miss| e.to_string())?;
+        let found = run(self, &mut bytes);
+        self.store.save_checked();
+        let (digest, m, readme) = found.map_err(|e: Miss| e.to_string())?;
         Ok(ModDraft {
             mod_id: r.mod_id.clone(),
             digest,

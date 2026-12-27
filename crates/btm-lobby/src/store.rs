@@ -1,17 +1,20 @@
 //! The mod store btm reads (docs/DESIGN.md 7.1): files named by their SHA-256.
 
 use std::cmp::Reverse;
-use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use lobby_core::mods::Digest;
 
 use crate::manifest::{self, Manifest};
+
+mod checked;
+
+use checked::{Checked, Stamp};
 
 pub const STORE_ENV: &str = "BTM_MOD_STORE";
 /// The largest manifest.
@@ -28,9 +31,9 @@ pub struct InstalledMod {
 #[derive(Debug, Clone)]
 pub struct Store {
     root: PathBuf,
-    /// Files whose digest was right when they had this length and time, so that a store of
-    /// gigabytes isn't hashed again on every change of a room.
-    checked: Arc<Mutex<HashMap<Digest, (u64, SystemTime)>>>,
+    /// Files whose digest was right when they looked as they do now, so that a store of
+    /// gigabytes isn't hashed again on every change of a room, nor in the next run.
+    checked: Checked,
 }
 
 pub(crate) struct Hasher(ring::digest::Context);
@@ -82,10 +85,32 @@ impl Store {
     }
 
     pub fn at(root: impl Into<PathBuf>) -> Self {
+        let root = root.into();
         Self {
-            root: root.into(),
-            checked: Arc::default(),
+            checked: Checked::load(&root),
+            root,
         }
+    }
+
+    /// Writes down for the next run what has been checked.
+    pub(crate) fn save_checked(&self) {
+        self.checked.save(&self.root);
+    }
+
+    /// Has the files of these mods hashed again when they are next asked about, in this run and
+    /// later ones: btm, which checks every digest, has refused them.
+    pub(crate) fn check_again(&self, mods: &[Digest]) {
+        for d in mods {
+            let manifest = self.small_file(d);
+            for part in manifest
+                .and_then(|b| manifest::read_checked(&b).ok())
+                .iter()
+                .flat_map(|m| &m.parts)
+            {
+                self.checked.remove(&part.digest);
+            }
+        }
+        self.save_checked();
     }
 
     pub fn root(&self) -> &Path {
@@ -97,18 +122,14 @@ impl Store {
         self.root.join("blobs").join(&hex[..2]).join(hex)
     }
 
-    /// Whether the store has the file and its bytes have its digest.
+    /// Whether the store has the file and its bytes have its digest. They aren't read again
+    /// while the file looks as it did when they were.
     pub fn has(&self, d: &Digest) -> bool {
         let path = self.path_of(d);
-        let stamp = |m: fs::Metadata| Some((m.len(), m.modified().ok()?));
-        let Some(now) = fs::metadata(&path)
-            .ok()
-            .filter(fs::Metadata::is_file)
-            .and_then(stamp)
-        else {
+        let Some(now) = Stamp::of(&path) else {
             return false;
         };
-        if self.checked.lock().unwrap().get(d) == Some(&now) {
+        if self.checked.is(d, now) {
             return true;
         }
         let hash = || -> io::Result<Digest> {
@@ -124,7 +145,9 @@ impl Store {
         };
         let right = hash().is_ok_and(|got| got == *d);
         if right {
-            self.checked.lock().unwrap().insert(*d, now);
+            self.checked.set(*d, now);
+        } else {
+            self.checked.remove(d);
         }
         right
     }
@@ -198,11 +221,13 @@ impl Store {
             let text = String::from_utf8_lossy(&text);
             parts.retain(|p| *p != d && !text.contains(&p.to_string()));
         }
-        parts.iter().try_for_each(|d| self.delete(d))
+        let deleted = parts.iter().try_for_each(|d| self.delete(d));
+        self.save_checked();
+        deleted
     }
 
     fn delete(&self, d: &Digest) -> Result<(), String> {
-        self.checked.lock().unwrap().remove(d);
+        self.checked.remove(d);
         let path = self.path_of(d);
         match fs::remove_file(&path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => {
@@ -222,6 +247,7 @@ impl Store {
             let kept = Reverse(self.kept_at(&m.digest));
             (m.manifest.name.to_lowercase(), kept, m.digest)
         });
+        self.save_checked();
         out
     }
 
@@ -313,7 +339,13 @@ impl Incoming<'_> {
             fs::create_dir_all(dir).map_err(io)?;
         }
         match fs::rename(&self.path, &to) {
-            Ok(()) => Ok(true),
+            Ok(()) => {
+                // its bytes were hashed on their way in
+                if let Some(stamp) = Stamp::of(&to) {
+                    self.store.checked.set(self.want, stamp);
+                }
+                Ok(true)
+            }
             // Windows refuses to replace a file btm has open, and then it is there already
             Err(_) if self.store.has(&self.want) => Ok(true),
             Err(e) => Err(io(e)),
@@ -370,6 +402,138 @@ mod tests {
         assert!(s.has(&d) && s.has(&d));
         fs::write(s.path_of(&d), b"return 22").unwrap();
         assert!(!s.has(&d));
+    }
+
+    /// Writes other bytes of the same length and gives the file its old time back.
+    fn tamper(path: &Path) {
+        let before = fs::metadata(path).unwrap().modified().unwrap();
+        let mut bytes = fs::read(path).unwrap();
+        bytes[0] ^= 1;
+        fs::write(path, bytes).unwrap();
+        let file = File::options().write(true).open(path).unwrap();
+        file.set_modified(before).unwrap();
+    }
+
+    #[test]
+    fn a_later_run_doesnt_hash_what_was_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = Store::at(dir.path());
+        let put = first.put(b"return 1").unwrap();
+        // one that came to the store some other way, and was checked by a scan
+        let manifest = first
+            .put(manifest(&sha256(b"return 2")).as_bytes())
+            .unwrap();
+        let found = sha256(b"return 2");
+        fs::create_dir_all(first.path_of(&found).parent().unwrap()).unwrap();
+        fs::write(first.path_of(&found), b"return 2").unwrap();
+        assert!(first.installed(&manifest).is_some());
+        first.save_checked();
+
+        let later = Store::at(dir.path());
+        for d in [put, found] {
+            let stamp = Stamp::of(&later.path_of(&d)).unwrap();
+            assert!(later.checked.is(&d, stamp));
+        }
+        // Only Unix can see this change: elsewhere it shows that the bytes aren't read.
+        // An older Linux gives writes within a tick of its clock the same change time.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        tamper(&later.path_of(&found));
+        assert_eq!(later.has(&found), !cfg!(unix));
+    }
+
+    #[test]
+    fn a_file_with_another_length_or_time_is_hashed_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::at(dir.path());
+        let [longer, older] = ["return 1", "return 2"].map(|t| s.put(t.as_bytes()).unwrap());
+        s.save_checked();
+        let written = fs::metadata(s.path_of(&older)).unwrap().modified().unwrap();
+        fs::write(s.path_of(&longer), b"return 11").unwrap();
+        fs::write(s.path_of(&older), b"return 3").unwrap();
+        // as after the clock was set back
+        let file = File::options().write(true).open(s.path_of(&older)).unwrap();
+        file.set_modified(written - std::time::Duration::from_secs(3600))
+            .unwrap();
+        drop(file);
+
+        let later = Store::at(dir.path());
+        assert!(!later.has(&longer) && !later.has(&older));
+        later.save_checked();
+        let text = fs::read_to_string(dir.path().join(checked::NAME)).unwrap();
+        assert!(!text.contains(&longer.to_string()), "forgotten on disk too");
+    }
+
+    #[test]
+    fn a_damaged_cache_or_one_of_another_version_counts_for_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::at(dir.path());
+        let d = s.put(b"return 1").unwrap();
+        s.save_checked();
+        let cache = dir.path().join(checked::NAME);
+        let good = fs::read_to_string(&cache).unwrap();
+        let stamp = Stamp::of(&s.path_of(&d)).unwrap();
+        assert!(Store::at(dir.path()).checked.is(&d, stamp));
+
+        let (header, entry) = good.split_once('\n').unwrap();
+        for damaged in [
+            String::new(),
+            "\0\0\0\0".into(),
+            good[..good.len() - 1].into(),
+            good[..good.len() / 2].into(),
+            format!("btm-lobby checked 2\n{entry}"),
+            format!("{header}\n{entry}not an entry\n"),
+            format!("{header}\n{} 1\n", entry.trim_end()),
+            format!("{good}{}", " ".repeat(17 << 20)),
+        ] {
+            fs::write(&cache, &damaged).unwrap();
+            let later = Store::at(dir.path());
+            assert!(!later.checked.is(&d, stamp), "{:?}", damaged.get(..200));
+            assert!(later.has(&d));
+        }
+        fs::write(&cache, b"\xff\xfe").unwrap();
+        assert!(Store::at(dir.path()).has(&d));
+    }
+
+    #[test]
+    fn two_lobbies_leave_one_whole_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let [a, b] = [Store::at(dir.path()), Store::at(dir.path())];
+        let first = a.put(b"return 1").unwrap();
+        let second = b.put(b"return 2").unwrap();
+        std::thread::scope(|scope| {
+            for s in [&a, &b] {
+                scope.spawn(move || {
+                    for i in 0..50 {
+                        s.checked.remove(&sha256(b"nothing"));
+                        s.checked
+                            .set(sha256(&[i]), Stamp::of(&s.path_of(&first)).unwrap());
+                        s.save_checked();
+                    }
+                });
+            }
+        });
+        let later = Store::at(dir.path());
+        assert!(
+            later
+                .checked
+                .is(&sha256(&[49]), Stamp::of(&a.path_of(&first)).unwrap())
+        );
+        assert!(later.has(&first) && later.has(&second));
+        assert_eq!(fs::read_dir(dir.path().join("tmp")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn files_of_a_refused_mod_are_hashed_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::at(dir.path());
+        let part = s.put(b"return 1").unwrap();
+        let m = s.put(manifest(&part).as_bytes()).unwrap();
+        assert!(s.installed(&m).is_some());
+        tamper(&s.path_of(&part));
+
+        s.check_again(&[m, sha256(b"not here")]);
+        assert!(Store::at(dir.path()).installed(&m).is_none());
+        assert!(s.installed(&m).is_none());
     }
 
     #[test]
