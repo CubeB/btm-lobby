@@ -163,15 +163,21 @@ pub fn light_theme() -> Theme {
     THEMES[shown()][1].clone()
 }
 
-/// Red, green, blue and alpha of a world's picture.
-fn pixels(png: &[u8]) -> Vec<u8> {
+/// Red, green, blue and alpha of a picture built in, with its width and height.
+pub fn decode(png: &[u8]) -> (Vec<u8>, u32, u32) {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(png));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::ALPHA);
     let mut reader = decoder.read_info().expect("a picture built in is a PNG");
     let mut out = vec![0; reader.output_buffer_size().expect("a small picture")];
-    reader.next_frame(&mut out).expect("a whole picture");
-    assert_eq!(out.len(), WIDTH * HEIGHT * 4, "the size of a picture");
-    out
+    let frame = reader.next_frame(&mut out).expect("a whole picture");
+    (out, frame.width, frame.height)
+}
+
+/// Red, green, blue and alpha of a world's picture.
+fn pixels(png: &[u8]) -> Vec<u8> {
+    let (px, _, _) = decode(png);
+    assert_eq!(px.len(), WIDTH * HEIGHT * 4, "the size of a picture");
+    px
 }
 
 /// The threshold of an ordered dither at a pixel, above 0 and below 1.
