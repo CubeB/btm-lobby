@@ -645,11 +645,7 @@ impl Lobby {
 
     /// The same without those of `but`, which another row stands for.
     pub(super) fn unlisted_mods_but(&self, but: &HashSet<Digest>) -> Vec<ModRow> {
-        let listed: HashSet<Digest> = self
-            .all_mod_rows()
-            .iter()
-            .flat_map(|r| self.with_versions(&r.label.digest))
-            .collect();
+        let listed = self.all_with_versions(self.all_mod_rows().iter().map(|r| r.label.digest));
         let known: HashSet<Digest> = self.known_versions().map(|v| v.digest).collect();
         let mut rows: Vec<ModRow> = Vec::new();
         // where the row of a name is, for the copies nobody is known to publish
@@ -784,6 +780,22 @@ impl Lobby {
         }
         out.sort();
         out.dedup();
+        out
+    }
+
+    /// What `with_versions` gives for any of these mods, together.
+    fn all_with_versions(&self, mods: impl Iterator<Item = Digest>) -> HashSet<Digest> {
+        let mut out: HashSet<Digest> = mods.collect();
+        let named: HashSet<(PublicKey, &str)> = self
+            .known_versions()
+            .filter(|v| out.contains(&v.digest))
+            .filter_map(|v| Some((v.author, v.mod_id.as_deref()?)))
+            .collect();
+        let others = self.known_versions().filter(|v| {
+            let id = v.mod_id.as_deref();
+            id.is_some_and(|id| named.contains(&(v.author, id)))
+        });
+        out.extend(others.map(|v| v.digest));
         out
     }
 
@@ -1105,39 +1117,51 @@ impl Lobby {
         published: &[ModVersion],
         shown: impl Fn(&PublicKey) -> bool,
     ) -> Vec<ModRow> {
-        let listed = |v: &ModVersion| {
-            v.mod_id.as_ref().is_some_and(|id| {
-                listings
-                    .iter()
-                    .any(|l| l.author == v.author && l.mod_id == *id)
-            })
-        };
+        // the list is built anew for every view, so each question about it is looked up, not
+        // searched: a search within a search shows from a few hundred mods on
+        let listed: HashSet<(PublicKey, &str)> = listings
+            .iter()
+            .map(|l| (l.author, l.mod_id.as_str()))
+            .collect();
+        let installed: HashSet<Digest> = self.mods.installed.iter().map(|m| m.digest).collect();
+        let mut named: HashMap<(PublicKey, EventId, Digest), &ModVersion> = HashMap::new();
+        let mut newest: HashMap<(PublicKey, &str), &ModVersion> = HashMap::new();
+        // the mods of which some version is installed
+        let mut have: HashSet<(PublicKey, &str)> = HashSet::new();
+        for v in published {
+            named.entry((v.author, v.id, v.digest)).or_insert(v);
+            let Some(id) = v.mod_id.as_deref() else {
+                continue;
+            };
+            let of = (v.author, id);
+            let best = newest.entry(of).or_insert(v);
+            if (v.created_at, v.id) >= (best.created_at, best.id) {
+                *best = v;
+            }
+            if installed.contains(&v.digest) {
+                have.insert(of);
+            }
+        }
         let latest = listings.iter().filter_map(|l| {
-            let of = |v: &&ModVersion| v.author == l.author;
-            let mut versions = published.iter().filter(of);
-            versions
-                .find(|v| v.id == l.version && v.digest == l.digest)
-                .or_else(|| {
-                    // the relays lost the version it names
-                    let versions = published.iter().filter(of);
-                    versions
-                        .filter(|v| v.mod_id.as_ref() == Some(&l.mod_id))
-                        .max_by_key(|v| (v.created_at, v.id))
-                })
-                .map(|v| (v, l.readme.clone()))
+            named
+                .get(&(l.author, l.version, l.digest))
+                // the relays lost the version it names
+                .or_else(|| newest.get(&(l.author, l.mod_id.as_str())))
+                .map(|v| (*v, l.readme.clone()))
         });
         // a listing can be lost, or cut off with a long answer (7.3), and its versions not
         let replaced = |v: &ModVersion| {
-            v.mod_id.is_some()
-                && published.iter().any(|o| {
-                    o.author == v.author
-                        && o.mod_id == v.mod_id
-                        && (o.created_at, o.id) > (v.created_at, v.id)
-                })
+            v.mod_id.as_deref().is_some_and(|id| {
+                let newest = newest.get(&(v.author, id));
+                newest.is_some_and(|o| (o.created_at, o.id) > (v.created_at, v.id))
+            })
         };
         let unlisted = published
             .iter()
-            .filter(|v| !listed(v) && !replaced(v))
+            .filter(|v| {
+                let id = v.mod_id.as_deref();
+                !id.is_some_and(|id| listed.contains(&(v.author, id))) && !replaced(v)
+            })
             .map(|v| (v, None));
         let mut seen = HashSet::new();
         let mut rows: Vec<ModRow> = latest
@@ -1157,14 +1181,12 @@ impl Lobby {
                 },
                 description: v.description.clone(),
                 topics: v.topics.clone(),
-                offer: if self.installed_mod(&v.digest).is_some() {
+                offer: if installed.contains(&v.digest) {
                     Offer::Installed
-                } else if v.mod_id.is_some()
-                    && published.iter().any(|o| {
-                        o.author == v.author
-                            && o.mod_id == v.mod_id
-                            && self.installed_mod(&o.digest).is_some()
-                    })
+                } else if v
+                    .mod_id
+                    .as_deref()
+                    .is_some_and(|id| have.contains(&(v.author, id)))
                 {
                     Offer::Update
                 } else {
