@@ -98,6 +98,10 @@ struct Inner {
     recent_asked: AtomicU64,
     /// Which of them last wrote the mods of the last matches.
     recent_written: Mutex<u64>,
+    /// How many saves of the settings were asked for.
+    settings_asked: AtomicU64,
+    /// Which of them last wrote the file.
+    settings_written: Mutex<u64>,
     /// Where the lobby itself is installed, on systems where it can be.
     layout: Option<Layout>,
     /// Updates of the lobby started by `InstallEffect::Update`, until `Sub::Update` takes them.
@@ -250,6 +254,8 @@ impl Services {
                 scans: AtomicU64::new(0),
                 recent_asked: AtomicU64::new(0),
                 recent_written: Mutex::new(0),
+                settings_asked: AtomicU64::new(0),
+                settings_written: Mutex::new(0),
                 layout: Layout::locate(),
                 updates: Mutex::new(HashMap::new()),
                 btm_files,
@@ -947,11 +953,23 @@ impl Services {
         match effect {
             Effect::SaveSettings(settings) => {
                 let dir = self.inner.config_dir.clone();
+                // numbered now, in the order the changes were made: the writes can end in any
+                let number = self.inner.settings_asked.fetch_add(1, Ordering::Relaxed) + 1;
                 Box::pin(async move {
-                    blocking(move || settings.save(&dir).map_err(|e| e.to_string()))
-                        .await
-                        .err()
-                        .map(|e| Msg::Failed(format!("Could not save the settings: {e}")))
+                    blocking(move || {
+                        let mut last = s.inner.settings_written.lock().unwrap();
+                        // what was saved after this one is in the file already
+                        if number < *last {
+                            return Ok(());
+                        }
+                        settings.save(&dir).map_err(|e| e.to_string())?;
+                        // only once it is there: after a failed write an older one still counts
+                        *last = number;
+                        Ok(())
+                    })
+                    .await
+                    .err()
+                    .map(|e| Msg::Failed(format!("Could not save the settings: {e}")))
                 })
             }
             Effect::ReadBtmConfig => Box::pin(async move {
@@ -1676,5 +1694,67 @@ mod tests {
         assert_eq!(slot.offer(2, "second"), Some("first"));
         assert_eq!(slot.get(1), None);
         assert_eq!(slot.get(2), Some(&"second"));
+    }
+}
+
+#[cfg(test)]
+mod save_tests {
+    use lobby_core::{Identity, Settings};
+    use lobby_net::Mode;
+
+    use super::{BtmFiles, Effect, Services};
+
+    #[tokio::test]
+    async fn an_older_save_of_the_settings_counts_when_a_newer_one_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let services = Services::new(
+            Identity::load_or_create(dir.path()).unwrap(),
+            dir.path().to_path_buf(),
+            &dir.path().join("data"),
+            BtmFiles {
+                config: None,
+                store: None,
+            },
+            Mode::Loopback,
+        );
+        let save = |name: &str| {
+            services.run(Effect::SaveSettings(Settings {
+                name: name.into(),
+                ..Settings::default()
+            }))
+        };
+        let (older, newer) = (save("before"), save("after"));
+        // a folder where the new file is written first
+        let in_the_way = dir.path().join("settings.toml.tmp");
+        std::fs::create_dir(&in_the_way).unwrap();
+        assert!(newer.await.is_some());
+        std::fs::remove_dir(&in_the_way).unwrap();
+        assert!(older.await.is_none());
+        assert_eq!(Settings::load(dir.path()).unwrap().name, "before");
+    }
+
+    #[tokio::test]
+    async fn an_older_save_of_the_settings_never_lands_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let services = Services::new(
+            Identity::load_or_create(dir.path()).unwrap(),
+            dir.path().to_path_buf(),
+            &dir.path().join("data"),
+            BtmFiles {
+                config: None,
+                store: None,
+            },
+            Mode::Loopback,
+        );
+        let save = |name: &str| {
+            services.run(Effect::SaveSettings(Settings {
+                name: name.into(),
+                ..Settings::default()
+            }))
+        };
+        let (older, newer) = (save("before"), save("after"));
+        assert!(newer.await.is_none());
+        assert!(older.await.is_none());
+        assert_eq!(Settings::load(dir.path()).unwrap().name, "after");
     }
 }
