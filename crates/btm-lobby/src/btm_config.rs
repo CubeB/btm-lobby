@@ -65,6 +65,12 @@ impl BtmSettings {
     }
 }
 
+/// The settings btm runs a mod's shaders with, each by its key and its label. Both are off by default.
+pub const SHADER_SETTINGS: [(&str, &str); 2] = [
+    ("gpu_renderer", "GPU renderer"),
+    ("mod_shaders", "Mod shaders"),
+];
+
 /// A new value for a setting, or `None` to take it out of the file.
 pub type Change = (String, Option<Value>);
 
@@ -244,6 +250,17 @@ pub fn read(path: &Path, settings: Vec<Setting>) -> Result<BtmSettings, String> 
     })
 }
 
+/// The keys of `SHADER_SETTINGS` that are off. No btm is asked, so it can be told before there is one.
+/// With a file it can't read, btm starts on its defaults.
+pub fn shaders_off(path: Option<&Path>) -> Vec<&'static str> {
+    let doc: DocumentMut = path
+        .and_then(|p| read_text(p).ok()?.parse().ok())
+        .unwrap_or_default();
+    let on = |key: &str| doc.get(key).and_then(Item::as_bool) == Some(true);
+    let keys = SHADER_SETTINGS.iter().map(|(key, _)| *key);
+    keys.filter(|key| !on(key)).collect()
+}
+
 /// Makes `changes` in the file, as it is on disk now, and leaves the rest of it alone.
 pub fn save(path: &Path, changes: &[Change]) -> Result<(), String> {
     // a rename onto a symlink would replace the link and leave the player's real file behind
@@ -363,6 +380,31 @@ mod tests {
         assert!(save(&path, &[("fps".into(), Some(Value::Bool(false)))]).is_err());
         assert!(save(&path, &[("fps".into(), None)]).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "fps = = 1\n");
+    }
+
+    #[test]
+    fn shaders_are_off_unless_the_file_has_both_settings_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("btm-config.toml");
+        let both = ["gpu_renderer", "mod_shaders"];
+        assert_eq!(shaders_off(None), both);
+        assert_eq!(shaders_off(Some(&path)), both, "no file");
+        for (text, off) in [
+            ("gpu_renderer = true\nmod_shaders = true\n", &both[..0]),
+            ("gpu_renderer = true\nmod_shaders = false\n", &both[1..]),
+            ("mod_shaders = true\n", &both[..1]),
+            ("gpu_renderer = \"true\"\nmod_shaders = 1\n", &both[..]),
+            ("gpu_renderer = = true\nmod_shaders = true\n", &both[..]),
+        ] {
+            fs::write(&path, text).unwrap();
+            assert_eq!(shaders_off(Some(&path)), off, "{text}");
+        }
+
+        fs::write(&path, "fps = true\nmod_shaders = false\n").unwrap();
+        let on = |key: &&str| (key.to_string(), Some(Value::Bool(true)));
+        let changes: Vec<Change> = both.iter().map(on).collect();
+        save(&path, &changes).unwrap();
+        assert!(shaders_off(Some(&path)).is_empty());
     }
 
     #[test]

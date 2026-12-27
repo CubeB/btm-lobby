@@ -77,11 +77,7 @@ pub struct Settings {
     /// The local build last chosen, to fill in the host form and the join prompt.
     #[serde(alias = "btm")]
     pub local_btm: Option<PathBuf>,
-    /// The release last hosted with, to choose in the host form.
-    pub release: Option<String>,
-    /// The release last played alone on, to choose in the single-player form.
-    pub single_release: Option<String>,
-    /// Offer prereleases (release candidates) in the host form.
+    /// Offer prereleases (release candidates) in the host and single-player forms.
     pub show_prereleases: bool,
     /// Blossom servers to look for mods' files on, after their authors' own (DESIGN 7.4).
     pub blossom_servers: Vec<String>,
@@ -140,8 +136,6 @@ impl Default for Settings {
             game_dir: None,
             relays: DEFAULT_RELAYS.iter().map(|r| r.to_string()).collect(),
             local_btm: None,
-            release: None,
-            single_release: None,
             show_prereleases: false,
             blossom_servers: Vec::new(),
             check_updates: true,
@@ -279,8 +273,6 @@ mod tests {
         let mut s = Settings::default();
         s.set_name("  Commander Longname  ");
         s.local_btm = Some("/opt/btm/btm-playtest".into());
-        s.release = Some("v0.1.4".into());
-        s.single_release = Some("v0.1.5-rc.1".into());
         s.show_prereleases = true;
         s.check_updates = false;
         s.world = "Frost".into();

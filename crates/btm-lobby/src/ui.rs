@@ -1766,6 +1766,9 @@ fn room(lobby: &Lobby, narrow: bool) -> Element<'_, Msg> {
         let says = selectable(text(why).style(text::warning));
         news = news.push(strip(says, narrow).padding([4.0, 0.0]));
     }
+    if let Some(line) = shader_warning(lobby) {
+        news = news.push(strip(line, narrow).padding([4.0, 0.0]));
+    }
     if matches!(lobby.session(), Session::Guest(_)) && lobby.can_download_mods() {
         let (says, label) = if lobby.missing_mods().len() == 1 {
             ("This room plays with a mod you don't have.", "Install mod")
@@ -3390,6 +3393,7 @@ fn room_mods(lobby: &Lobby) -> Element<'_, Msg> {
         col = col.push(theme::faint_rule());
     }
     col = col.push(problem.map(|why| selectable(text(why).style(text::warning))));
+    col = col.push(shader_warning(lobby));
     for (i, r) in rows.into_iter().enumerate() {
         if i > 0 {
             col = col.push(theme::faint_rule());
@@ -3411,6 +3415,21 @@ fn room_mods(lobby: &Lobby) -> Element<'_, Msg> {
         col = col.push(button("Download mods").on_press(act(ModMsg::Download)));
     }
     col.into()
+}
+
+/// The mods whose shaders btm won't run, with a button that has it run them.
+fn shader_warning(lobby: &Lobby) -> Option<Element<'_, Msg>> {
+    let says = text(lobby.shader_warning()?).style(text::warning);
+    let on = lobby.can_turn_on_shaders().then_some(Msg::TurnOnShaders);
+    Some(
+        row![
+            column![selectable(says)].width(Fill),
+            quiet("Turn on").on_press_maybe(on),
+        ]
+        .spacing(GAP * 2.0)
+        .align_y(Alignment::Center)
+        .into(),
+    )
 }
 
 /// What two of the game's mods do to each other, and the way out when there is one.

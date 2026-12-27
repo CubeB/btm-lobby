@@ -25,6 +25,7 @@ use url::Url;
 
 use super::readme::{Readme, ReadmeMsg};
 use super::{BtmChoice, Effect, GuestPhase, HostPhase, Lobby, Page, Session, Sub, Tab, send};
+use crate::btm_config::SHADER_SETTINGS;
 use crate::conflicts::{self, Conflict};
 use crate::fetch::{
     GithubLink, LinkedMod, ModFetch, Progress, PublishRequest, SourceLine, check_pinned,
@@ -1198,6 +1199,45 @@ impl Lobby {
         })
     }
 
+    /// Which mods of the room or the form btm's settings keep from running their shaders on this
+    /// player's machine, and what to turn on.
+    pub fn shader_warning(&self) -> Option<String> {
+        let mut off = SHADER_SETTINGS.to_vec();
+        off.retain(|(key, _)| self.shaders_off.contains(key));
+        let mods = self.room_mods().unwrap_or_default().iter();
+        let names: Vec<String> = mods
+            .filter(|m| self.runs_shaders(m))
+            .map(|m| self.mod_label(&m.digest).name)
+            .collect();
+        if off.is_empty() || names.is_empty() {
+            return None;
+        }
+        let labels: Vec<&str> = off.iter().map(|(_, label)| *label).collect();
+        Some(format!(
+            "{} won't look right without shaders: turn on {} in btm's settings. Do so only for mods you trust, since a faulty shader can hang the graphics adapter.",
+            names.join(", "),
+            labels.join(" and "),
+        ))
+    }
+
+    /// Whether btm would run a shader of the mod, if the player's settings let it. One that isn't
+    /// installed can't be told, and a room says nothing of the switches each player sets.
+    fn runs_shaders(&self, m: &RoomMod) -> bool {
+        let Some(known) = self.installed_mod(&m.digest) else {
+            return false;
+        };
+        let is_on = |switch: &String| {
+            let own = &known.manifest.client_settings;
+            let default = own.iter().find(|s| s.name == *switch);
+            let default = default.map(|s| s.kind.default_text());
+            m.settings.get(switch).cloned().or(default).as_deref() == Some("1")
+        };
+        let parts = known.manifest.parts.iter();
+        parts
+            .filter(|p| matches!(p.kind, PartKind::Shader { .. }))
+            .any(|p| p.when.as_ref().is_none_or(is_on))
+    }
+
     /// Whether this player can change those mods now.
     pub fn can_edit_mods(&self) -> bool {
         match &self.session {
@@ -1642,7 +1682,7 @@ impl Lobby {
         };
         self.mods.fresh = false;
         self.mods.checked = None;
-        let mut fx = vec![self.scan_mods()];
+        let mut fx = vec![self.scan_mods(), Effect::ReadShadersOff];
         fx.extend(self.find(digests));
         if !self.banned_units().is_empty() {
             fx.extend(self.load_units());

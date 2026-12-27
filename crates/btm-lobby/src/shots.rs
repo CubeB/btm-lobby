@@ -217,7 +217,6 @@ fn lobby(name: &str) -> (Lobby, PublicKey) {
         name: name.into(),
         game_dir: Some("/games/ta".into()),
         relays: vec!["wss://relay.one.example".into()],
-        release: Some("v0.2.0".into()),
         ..Settings::default()
     };
     let (mut l, _) = Lobby::new("/home/me/.config/btm-lobby".into(), settings, pk, NOW);
@@ -678,6 +677,53 @@ fn shots_of_a_ready_guest_and_a_mods_computer() {
     pass(&mut pair, 0, Msg::Mods(ModMsg::Add(digest)));
     shot("modded-computer", "Rust", WIDE, &pair[0].0);
     shot("modded-computer-narrow", "Frost", phone, &pair[0].0);
+}
+
+#[test]
+#[ignore = "draws pictures"]
+fn shots_of_mods_with_shaders_that_are_off() {
+    let of = |name: &str| {
+        let digest = sha256(name.as_bytes());
+        let json = format!(
+            r#"{{"format": 1, "name": "{name}", "version": "1.0", "requires": {{"shaders": 1}}, "parts": [{{"kind": "shader", "name": "a.wgsl", "digest": "{digest}"}}]}}"#
+        );
+        InstalledMod {
+            digest: sha256(json.as_bytes()),
+            manifest: Arc::new(read_checked(json.as_bytes()).unwrap()),
+        }
+    };
+    let store = [of("Total Slopification"), of("Glow")];
+    let scan = || {
+        Msg::Mods(ModMsg::Scanned(Ok(ModScan {
+            number: 0,
+            store: "/store".into(),
+            mods: store.to_vec(),
+            commanders: HashMap::new(),
+            downloaded: Default::default(),
+        })))
+    };
+    let phone = Size::new(360.0, 640.0);
+    let (mut l, _) = lobby("Vesper");
+    l.update(scan());
+    l.update(Msg::OpenSinglePlayer);
+    l.update(Msg::Mods(ModMsg::Add(store[0].digest)));
+    shot("shaders-on-single", "Lagoon", WIDE, &l);
+    l.update(Msg::ShadersOff(vec!["gpu_renderer", "mod_shaders"]));
+    shot("shaders-off-single", "Lagoon", WIDE, &l);
+    shot("shaders-off-single-narrow", "Frost", phone, &l);
+    let mut pair = room(4);
+    for at in [0, 1] {
+        pass(&mut pair, at, scan());
+    }
+    for m in &store {
+        pass(&mut pair, 0, Msg::Mods(ModMsg::Add(m.digest)));
+    }
+    for at in [0, 1] {
+        pass(&mut pair, at, scan());
+        pass(&mut pair, at, Msg::ShadersOff(vec!["mod_shaders"]));
+    }
+    shot("shaders-off-host", "Rust", WIDE, &pair[0].0);
+    shot("shaders-off-guest", "Ember", WIDE, &pair[1].0);
 }
 
 #[test]
