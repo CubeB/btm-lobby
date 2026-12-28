@@ -2534,6 +2534,51 @@ fn ais_that_look_alike_are_told_apart() {
 }
 
 #[test]
+fn ais_of_mods_with_one_name_are_told_apart() {
+    let one = ai_mod("Raider", "1", &[("hard", "Hard")], "");
+    let build = ai_mod("Raider", "1", &[("hard", "Hard"), ("soft", "Soft")], "");
+    let two = ai_mod("Raider", "2", &[("hard", "Hard")], "");
+    let swarm = ai_mod("Swarm", "1", &[("hard", "HARD")], "");
+    let mods = [&one, &build, &two, &swarm];
+    let (mut w, hk, gk) = with_ai_mods(&mods);
+    let of = |m: &InstalledMod| format!("Hard ({} Raider 1: hard)", m.digest.short());
+    let all = [
+        "Computer".into(),
+        of(&one),
+        of(&build),
+        "Soft".into(),
+        "Hard (Raider 2: hard)".into(),
+        "HARD (Swarm: hard)".into(),
+    ];
+    assert_eq!(ai_choices(&w, &hk), all);
+
+    w.send(hk, Msg::AddSeat);
+    w.send(hk, Msg::AddComputer(3));
+    w.send(hk, Msg::SeatComputer(2, ai_of(&one, "hard")));
+    w.send(hk, Msg::SeatComputer(3, ai_of(&build, "hard")));
+    let seats = |w: &World, pk: &PublicKey| {
+        let rows = w.get(pk).seat_rows();
+        [rows[2].label.clone(), rows[3].label.clone()]
+    };
+    assert_eq!(seats(&w, &hk), [of(&one), of(&build)]);
+    let [a, b] = seats(&w, &gk);
+    assert_ne!(a, b, "without the mods");
+    w.send(gk, scanned(&[&one]));
+    let [a, b] = seats(&w, &gk);
+    assert_ne!(a.to_lowercase(), b.to_lowercase(), "with one of them");
+    w.send(gk, scanned(&mods));
+    assert_eq!(seats(&w, &gk), [of(&one), of(&build)]);
+
+    let trick = ai_mod("Trick", "1", &[("t", "Hard (Swarm: hard)")], "");
+    w.send(hk, scanned(&[&one, &build, &two, &swarm, &trick]));
+    w.send(hk, Msg::Mods(ModMsg::Add(trick.digest)));
+    let shown = ai_choices(&w, &hk);
+    let distinct: std::collections::HashSet<String> =
+        shown.iter().map(|l| l.to_lowercase()).collect();
+    assert_eq!((shown.len(), distinct.len()), (7, 7), "{shown:?}");
+}
+
+#[test]
 fn a_computers_ai_goes_with_its_mod_and_stays_in_a_newer_version() {
     let one = ai_mod("Keys", "1", &[("easy", "Easy"), ("old", "Old")], "");
     let two = ai_mod("Keys", "2", &[("easy", "Easy")], "");

@@ -10,6 +10,11 @@ use lobby_core::text::clean_text;
 
 use super::{Effect, HostPhase, Lobby, Session};
 
+/// btm's own AI, without and with a mod that changes it.
+const OWN_LABELS: [&str; 2] = ["Computer", "Computer (mod)"];
+/// The mod's name, its version, its digest.
+const MOST_DETAILS: u8 = 3;
+
 /// An AI to choose for a computer's seat, and how it is shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComputerChoice {
@@ -51,32 +56,72 @@ impl Lobby {
 
     /// How a computer's seat is shown.
     pub(super) fn computer_label(&self, computer: Option<&SeatComputer>) -> String {
-        self.label_among(&self.offered_computers(), computer)
+        let Some(computer) = computer else {
+            return self.own_label().into();
+        };
+        let mut labels = self.computer_labels().into_iter();
+        let label = labels.find(|(c, _)| c == computer).map(|(_, l)| l);
+        label.unwrap_or_else(|| computer.name.clone())
     }
 
-    fn label_among(
-        &self,
-        offered: &[(SeatComputer, String)],
-        computer: Option<&SeatComputer>,
-    ) -> String {
-        let Some(computer) = computer else {
-            let own = if self.has_modded_computers() {
-                "Computer (mod)"
-            } else {
-                "Computer"
-            };
-            return own.into();
-        };
-        let Some((_, title)) = offered.iter().find(|(c, _)| c == computer) else {
-            return computer.name.clone();
-        };
-        let is_same = |t: &str| t.eq_ignore_ascii_case(title);
-        let is_repeated = offered.iter().filter(|(_, t)| is_same(t)).count() > 1;
-        if is_repeated || is_same("Computer") || is_same("Computer (mod)") {
-            let of = self.mod_label(&computer.digest).name;
-            return format!("{title} ({of}: {})", computer.name);
+    fn own_label(&self) -> &'static str {
+        if self.has_modded_computers() {
+            OWN_LABELS[1]
+        } else {
+            OWN_LABELS[0]
         }
-        title.clone()
+    }
+
+    /// The offered AIs, then those of seats whose mod isn't installed, each with a label that no
+    /// other has.
+    fn computer_labels(&self) -> Vec<(SeatComputer, String)> {
+        let mut all = self.offered_computers();
+        for c in self.seats().iter().filter_map(|s| s.computer.as_ref()) {
+            if !all.iter().any(|(o, _)| o == c) {
+                all.push((c.clone(), c.name.clone()));
+            }
+        }
+        // a title can be made to look like the longer label of another AI, so all are compared
+        // again after each change
+        let mut details = vec![0; all.len()];
+        loop {
+            let labels: Vec<String> = all
+                .iter()
+                .zip(&details)
+                .map(|((c, title), n)| self.detailed_label(c, title, *n))
+                .collect();
+            let mut uses: HashMap<String, usize> =
+                OWN_LABELS.map(|l| (l.to_ascii_lowercase(), 1)).into();
+            for l in &labels {
+                *uses.entry(l.to_ascii_lowercase()).or_default() += 1;
+            }
+            let mut is_done = true;
+            for (n, l) in details.iter_mut().zip(&labels) {
+                if *n < MOST_DETAILS && uses[&l.to_ascii_lowercase()] > 1 {
+                    *n += 1;
+                    is_done = false;
+                }
+            }
+            if is_done {
+                return all.into_iter().map(|(c, _)| c).zip(labels).collect();
+            }
+        }
+    }
+
+    fn detailed_label(&self, c: &SeatComputer, title: &str, details: u8) -> String {
+        if details == 0 {
+            return title.into();
+        }
+        let of = self.mod_label(&c.digest);
+        let mut words = vec![of.name];
+        if details > 1 && !of.version.is_empty() {
+            words.push(of.version);
+        }
+        if details == MOST_DETAILS {
+            // first, as the host's list cuts off the end of a long label
+            words.insert(0, c.digest.short());
+        }
+        format!("{title} ({}: {})", words.join(" "), c.name)
     }
 
     /// The AIs the host can choose from for a computer's seat; none when there is only btm's own.
@@ -85,16 +130,20 @@ impl Lobby {
             return Vec::new();
         };
         let takes = self.mod_support().is_some_and(|btm| btm.takes_computers());
-        let offered = self.offered_computers();
-        if h.phase != HostPhase::Open || !takes || offered.is_empty() {
+        let offered = self.offered_computers().len();
+        if h.phase != HostPhase::Open || !takes || offered == 0 {
             return Vec::new();
         }
-        std::iter::once(None)
-            .chain(offered.iter().map(|(c, _)| Some(c)))
-            .map(|computer| ComputerChoice {
-                computer: computer.cloned(),
-                label: self.label_among(&offered, computer),
-            })
+        let own = ComputerChoice {
+            computer: None,
+            label: self.own_label().into(),
+        };
+        let of_mods = self.computer_labels().into_iter().take(offered);
+        std::iter::once(own)
+            .chain(of_mods.map(|(c, label)| ComputerChoice {
+                computer: Some(c),
+                label,
+            }))
             .collect()
     }
 
