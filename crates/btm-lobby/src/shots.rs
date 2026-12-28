@@ -15,6 +15,7 @@ use btm_lobby::builds::{Asset, Installed, Release};
 use btm_lobby::colors::Hsl;
 use btm_lobby::fetch::ModFetch;
 use btm_lobby::install::{Place, Report, ThisCopy};
+use btm_lobby::interfaces::Interfaces;
 use btm_lobby::lobby::backup::BackupMsg;
 use btm_lobby::lobby::bans::BanMsg;
 use btm_lobby::lobby::comments::CommentMsg;
@@ -42,7 +43,8 @@ use lobby_core::marks::{MarkChange, ModMark, Subject, Vote};
 use lobby_core::mods::{Digest, ModDraft, ModListing, ModVersion, PartSources, RoomMod, Topic};
 use lobby_core::packs::{PackBody, PackContent, PackKey, PublishedPack};
 use lobby_core::protocol::{
-    Body, Incoming, Listing, ListingContent, ListingState, Message, Rgb, Seat, SeatKind, Side,
+    Body, Incoming, Listing, ListingContent, ListingState, Message, Rgb, Seat, SeatComputer,
+    SeatKind, Side,
 };
 use lobby_core::settings::BtmConfig;
 use lobby_core::{EventId, Identity, PublicKey, Settings};
@@ -275,6 +277,7 @@ fn game(n: u64, host: PublicKey, title: &str, map: &str, seats: [usize; 2], btm:
         color: i as u8,
         rgb: None,
         team: 0,
+        computer: None,
         ready: None,
     });
     Msg::Listing(Listing {
@@ -685,6 +688,110 @@ fn shots_of_a_ready_guest_and_a_mods_computer() {
     pass(&mut pair, 0, Msg::Mods(ModMsg::Add(digest)));
     shot("modded-computer", "Rust", WIDE, &pair[0].0);
     shot("modded-computer-narrow", "Frost", phone, &pair[0].0);
+}
+
+#[test]
+#[ignore = "draws pictures"]
+fn shots_of_the_ais_of_mods() {
+    let of = |name: &str, ais: &str| {
+        let digest = sha256(name.as_bytes());
+        let json = format!(
+            r#"{{"format": 1, "name": "{name}", "version": "1.0", "parts": [{{"kind": "lua", "name": "ai.lua", "digest": "{digest}"}}], "computers": [{ais}], "hooks": [{{"hook": "ComputerTurn", "part": "ai.lua"}}]}}"#
+        );
+        InstalledMod {
+            digest: sha256(json.as_bytes()),
+            manifest: Arc::new(read_checked(json.as_bytes()).unwrap()),
+        }
+    };
+    let store = [
+        of(
+            "Raider",
+            r#"{"name": "easy", "title": "Raider (Easy)"}, {"name": "hard", "title": "Raider (Hard)"}"#,
+        ),
+        of(
+            "Swarm",
+            r#"{"name": "swarm", "title": "Swarm"}, {"name": "late", "title": "Swarm (Late)"}"#,
+        ),
+        of(
+            "Long",
+            r#"{"name": "long", "title": "Swarm that builds nothing but the smallest units it can find"}"#,
+        ),
+    ];
+    let scan = || {
+        Msg::Mods(ModMsg::Scanned(Ok(ModScan {
+            number: 0,
+            store: "/store".into(),
+            mods: store.to_vec(),
+            commanders: HashMap::new(),
+            downloaded: Default::default(),
+        })))
+    };
+    let mut pair = room(4);
+    for at in [0, 1] {
+        pass(&mut pair, at, scan());
+    }
+    for m in &store[..2] {
+        pass(&mut pair, 0, Msg::Mods(ModMsg::Add(m.digest)));
+    }
+    pass(&mut pair, 0, Msg::AddComputer(3));
+    let program = match pair[0].0.session() {
+        Session::Host(h) => h.build.program.clone(),
+        s => panic!("{s:?}"),
+    };
+    let json = r#"{"schema": 1, "format": 1, "requires": {}, "options": {}, "keys": ["format", "name", "version", "parts", "computers", "hooks"], "imports": [], "hooks": ["ComputerTurn"], "replaces": []}"#;
+    for at in [0, 1] {
+        let result = Ok(Some(Interfaces::parse(json).unwrap()));
+        let program = program.clone();
+        pass(
+            &mut pair,
+            at,
+            Msg::Mods(ModMsg::Support { program, result }),
+        );
+        let fx = pass(&mut pair, at, scan());
+        let asked = fx.into_iter().find_map(|e| match e {
+            Effect::Mods(ModEffect::CheckSet(program, set)) => Some((program, set)),
+            _ => None,
+        });
+        let (program, set) = asked.expect("a check");
+        let result = Ok(Ok(()));
+        let checked = ModMsg::SetChecked {
+            program,
+            set,
+            result,
+        };
+        pass(&mut pair, at, Msg::Mods(checked));
+    }
+    pass(&mut pair, 1, Msg::Ready(true));
+    let choose = |pair: &mut _, slot, of: usize, name: &str| {
+        let computer = SeatComputer {
+            digest: store[of].digest,
+            name: name.into(),
+        };
+        pass(pair, 0, Msg::SeatComputer(slot, Some(computer)));
+    };
+    choose(&mut pair, 2, 0, "hard");
+    choose(&mut pair, 3, 1, "swarm");
+    let phone = Size::new(360.0, 640.0);
+    shot("seat-ai-guest", "Rust", WIDE, &pair[1].0);
+    let list = Point::new(174.0, 226.0);
+    let open = |ui: &mut Simulator<'_, Msg>| {
+        ui.point_at(list);
+        let moved = iced::mouse::Event::CursorMoved { position: list };
+        ui.simulate([iced::Event::Mouse(moved)]);
+        ui.simulate(iced_test::simulator::click());
+    };
+    shot_after("seat-ai-host", "Rust", WIDE, &pair[0].0, open);
+    shot("seat-ai-host-narrow", "Frost", phone, &pair[0].0);
+    pass(&mut pair, 0, Msg::Mods(ModMsg::Add(store[2].digest)));
+    choose(&mut pair, 2, 2, "long");
+    let list = Point::new(174.0, 277.0);
+    let open = |ui: &mut Simulator<'_, Msg>| {
+        ui.point_at(list);
+        ui.simulate(iced_test::simulator::click());
+    };
+    shot_after("seat-ai-long", "Rust", WIDE, &pair[0].0, open);
+    shot("seat-ai-long-guest", "Rust", WIDE, &pair[1].0);
+    shot("seat-ai-long-guest-narrow", "Frost", phone, &pair[1].0);
 }
 
 #[test]

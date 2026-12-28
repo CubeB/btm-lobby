@@ -41,6 +41,11 @@ impl Interfaces {
         serde_json::from_str(json).map_err(bad)
     }
 
+    /// Whether a host can give each computer player an AI of a mod.
+    pub fn takes_computers(&self) -> bool {
+        self.keys.iter().any(|k| k == "computers")
+    }
+
     /// Why this btm would refuse a mod, going by its manifest alone.
     pub fn refusal(&self, m: &Manifest) -> Option<String> {
         if self.format != 1 {

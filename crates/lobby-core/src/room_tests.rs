@@ -2309,3 +2309,85 @@ fn an_open_seats_own_colour_goes_when_another_has_it_and_with_its_player() {
     r.remove_ai(1).unwrap();
     assert_eq!(r.seats()[1].rgb, None);
 }
+
+fn ai_of(n: u8, name: &str) -> Option<SeatComputer> {
+    Some(SeatComputer {
+        digest: Digest([n; 32]),
+        name: name.into(),
+    })
+}
+
+fn ais(r: &Room) -> Vec<Option<SeatComputer>> {
+    r.seats().iter().map(|s| s.computer.clone()).collect()
+}
+
+#[test]
+fn a_computers_ai_is_one_of_a_mod_of_the_room() {
+    let (mut r, _) = room(4);
+    let (a, _) = join(&mut r, "alice");
+    r.set_mods(vec![a_mod(1), a_mod(2)]).unwrap();
+    r.add_ai(2).unwrap();
+    for (slot, ai, why) in [
+        (0, ai_of(1, "hard"), RoomError::NotComputer),
+        (1, ai_of(1, "hard"), RoomError::NotComputer),
+        (3, None, RoomError::NotComputer),
+        (4, None, RoomError::NoSuchSeat),
+        (2, ai_of(3, "hard"), RoomError::NoSuchAi),
+        (2, ai_of(1, "a,b"), RoomError::NoSuchAi),
+    ] {
+        assert_eq!(r.set_computer(slot, ai).unwrap_err(), why, "{slot}");
+    }
+    let out = r.set_computer(2, ai_of(2, "hard")).unwrap();
+    assert!(matches!(
+        &bodies_to(&out, &a)[..],
+        [Body::Room { seats, .. }] if seats[2].computer == ai_of(2, "hard")
+    ));
+    assert_eq!(r.listing().seats[2].computer, ai_of(2, "hard"));
+    r.set_computer(2, None).unwrap();
+    assert_eq!(ais(&r), [None, None, None, None]);
+
+    r.set_computer(2, ai_of(2, "hard")).unwrap();
+    r.remove_ai(2).unwrap();
+    r.add_ai(2).unwrap();
+    assert_eq!(
+        r.seats()[2].computer,
+        None,
+        "a new computer starts as btm's"
+    );
+}
+
+#[test]
+fn a_computers_ai_follows_its_mod() {
+    let (mut r, _) = room(4);
+    r.set_mods(vec![a_mod(1), a_mod(2)]).unwrap();
+    for (slot, ai) in [(1, ai_of(1, "easy")), (2, ai_of(2, "hard")), (3, None)] {
+        r.add_ai(slot).unwrap();
+        r.set_computer(slot, ai).unwrap();
+    }
+    let all = [None, ai_of(1, "easy"), ai_of(2, "hard"), None];
+    r.set_mods(vec![a_mod(2), a_mod(3), a_mod(1)]).unwrap();
+    assert_eq!(ais(&r), all, "another order");
+    let mut set = a_mod(2);
+    set.settings.insert("speed".into(), "3".into());
+    r.set_mods(vec![set, a_mod(1)]).unwrap();
+    assert_eq!(ais(&r), all, "another setting");
+
+    let newer = |c: &SeatComputer| (c.name == "easy").then_some(Digest([4; 32]));
+    r.replace_mods(vec![a_mod(4)], newer).unwrap();
+    assert_eq!(ais(&r), [None, ai_of(4, "easy"), None, None]);
+    r.replace_mods(vec![a_mod(5)], newer).unwrap();
+    assert_eq!(ais(&r), [None, None, None, None], "a mod that isn't there");
+}
+
+#[test]
+fn the_plan_has_each_computers_ai() {
+    let (mut r, _) = room(4);
+    r.set_mods(vec![a_mod(1)]).unwrap();
+    r.add_ai(1).unwrap();
+    r.add_ai(3).unwrap();
+    r.set_computer(3, ai_of(1, "hard")).unwrap();
+    let (plan, _) = r.start().unwrap();
+    let of: Vec<_> = plan.players.iter().map(|p| p.computer.clone()).collect();
+    assert_eq!(of, [None, None, ai_of(1, "hard")], "open seats are dropped");
+    assert_eq!(r.set_computer(1, None).unwrap_err(), RoomError::NotOpen);
+}

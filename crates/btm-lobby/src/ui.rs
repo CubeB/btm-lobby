@@ -20,6 +20,7 @@ use btm_lobby::conflicts::Conflict;
 use btm_lobby::fetch::LinkedMod;
 use btm_lobby::install::Place;
 use btm_lobby::lobby::bans::{BanMsg, BanPicker, UnitList};
+use btm_lobby::lobby::computers::ComputerChoice;
 use btm_lobby::lobby::install::{InstallMsg, InstallState, UpdateState};
 use btm_lobby::lobby::links::LinkMsg;
 use btm_lobby::lobby::mods::{
@@ -104,6 +105,8 @@ const ADD_WIDTH: f32 = 144.0;
 const GROUP: f32 = 210.0;
 /// The side, colour and team of a seat.
 const SEAT_WIDTH: f32 = 376.0;
+/// The width of the list of AIs for a computer's seat, which leaves room for "Remove".
+const COMPUTER_WIDTH: f32 = 280.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SideOpt(Side);
@@ -1863,13 +1866,33 @@ pub(crate) fn seat_row(
     let slot = r.seat.slot;
     let open = r.seat.kind == SeatKind::Open;
     let size = if many || narrow { 24.0 } else { theme::TITLE };
+    let chosen = ComputerChoice {
+        computer: r.seat.computer.clone(),
+        label: r.label.clone(),
+    };
+    let has_choice = !r.computers.is_empty();
+    // up to 64 characters, where a player's name has 12
+    let size = if r.seat.computer.is_some() && r.label.chars().count() > 20 {
+        20.0
+    } else {
+        size
+    };
     let mut name = row![match r.seat.pubkey {
         Some(pk) if r.seat.kind == SeatKind::Human => profile::name_link(r.label.clone(), size, pk),
         _ if open => heading(r.label.clone(), size).style(text::secondary).into(),
+        _ if has_choice => pick_list(r.computers, Some(chosen), move |c| {
+            Msg::SeatComputer(slot, c.computer)
+        })
+        .width(if narrow { 220.0 } else { COMPUTER_WIDTH })
+        .into(),
         _ => heading(r.label.clone(), size).into(),
     }]
     .spacing(GAP * 2.0)
     .align_y(Alignment::Center);
+    // a mod's title for its AI can look like a player's name
+    if r.seat.computer.is_some() && !has_choice {
+        name = name.push(small("computer"));
+    }
     if r.mine {
         name = name.push(small("you"));
     }

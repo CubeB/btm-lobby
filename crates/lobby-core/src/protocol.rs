@@ -12,7 +12,7 @@ use nostr::prelude::{
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::mods::{self, RoomMod};
+use crate::mods::{self, Digest, RoomMod, is_computer_name};
 use crate::settings::{NAME_MAX, clean_name};
 use crate::text::clean_text;
 
@@ -149,6 +149,9 @@ pub struct Seat {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rgb: Option<Rgb>,
     pub team: u8,
+    /// The AI of a mod that plays this computer's seat, in place of btm's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<SeatComputer>,
     /// What the host has heard from this guest about being ready, in `room` messages only.
     /// `None` for a seat nobody waits for: the host's, a computer's, an open one, or a guest
     /// whose lobby can't say.
@@ -161,6 +164,15 @@ impl Seat {
     pub fn is_ready(&self) -> Option<bool> {
         self.ready.map(|r| r.on)
     }
+}
+
+/// An AI that a mod of the room offers.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SeatComputer {
+    #[serde(rename = "mod")]
+    pub digest: Digest,
+    /// Its name in the `computers` of the mod's manifest.
+    pub name: String,
 }
 
 /// What the host asks a guest, and the guest's last `ready` that counted.
@@ -718,6 +730,14 @@ fn check_seats(seats: &[Seat]) -> Result<()> {
     if bad {
         return Err(Error::Protocol("seat out of range".into()));
     }
+    let bad_ai = |s: &Seat| {
+        s.computer
+            .as_ref()
+            .is_some_and(|c| s.kind != SeatKind::Ai || !is_computer_name(&c.name))
+    };
+    if seats.iter().any(bad_ai) {
+        return Err(Error::Protocol("bad AI for a seat".into()));
+    }
     Ok(())
 }
 
@@ -839,6 +859,7 @@ mod tests {
             color: slot,
             rgb: None,
             team: 0,
+            computer: None,
             ready: None,
         }
     }
@@ -1178,6 +1199,72 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_computers_ai_is_optional_and_checked() {
+        let mut c = content();
+        assert!(!c.to_json().contains("computer"));
+        let chosen = SeatComputer {
+            digest: Digest([7; 32]),
+            name: "hard-2_b".into(),
+        };
+        c.seats[2].computer = Some(chosen.clone());
+        let json = serde_json::to_value(&c.seats[2]).unwrap();
+        let wire = serde_json::json!({ "mod": "07".repeat(32), "name": "hard-2_b" });
+        assert_eq!(json["computer"], wire);
+
+        let keys = Keys::generate();
+        let read = |c: &ListingContent| {
+            let event = c.to_event(&keys, G, Timestamp::now()).unwrap();
+            Listing::from_event(&event, Timestamp::now().as_secs())
+        };
+        assert_eq!(read(&c).unwrap().unwrap().content, c);
+        let room = |seat: serde_json::Value| {
+            let json = serde_json::json!({
+                "v": 1, "game": G, "type": "room", "seats": [seat], "map": "m", "commander_death": 0
+            });
+            Message::from_json(&json.to_string())
+        };
+        match room(json.clone()).unwrap().unwrap().body {
+            Body::Room { seats, .. } => assert_eq!(seats[0].computer, Some(chosen)),
+            b => panic!("{b:?}"),
+        }
+
+        let with = |computer: serde_json::Value| {
+            let mut seat = json.clone();
+            seat["computer"] = computer;
+            room(seat)
+        };
+        let d = "07".repeat(32);
+        for name in ["", "Hard", "a b", "a,1:b", "é", "a\n", &"a".repeat(33)] {
+            let bad = with(serde_json::json!({ "mod": d, "name": name }));
+            assert!(bad.is_err(), "{name:?}");
+            c.seats[2].computer.as_mut().unwrap().name = name.into();
+            assert!(read(&c).is_err(), "{name:?}");
+        }
+        for bad in [
+            serde_json::json!({ "mod": "07", "name": "a" }),
+            serde_json::json!({ "mod": d }),
+            serde_json::json!({ "name": "a" }),
+            serde_json::json!("a"),
+        ] {
+            assert!(with(bad.clone()).is_err(), "{bad}");
+        }
+        assert!(with(serde_json::json!({ "mod": d, "name": "a".repeat(32) })).is_ok());
+        for kind in ["human", "open"] {
+            let mut seat = json.clone();
+            seat["kind"] = kind.into();
+            assert!(room(seat).is_err(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_field_of_a_seat_that_this_lobby_does_not_know_is_ignored() {
+        let plain = seat(2, SeatKind::Ai);
+        let mut json = serde_json::to_value(&plain).unwrap();
+        json["later"] = serde_json::json!({ "mod": "x", "name": 1 });
+        assert_eq!(serde_json::from_value::<Seat>(json).unwrap(), plain);
     }
 
     #[test]

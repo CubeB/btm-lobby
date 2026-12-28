@@ -5,6 +5,9 @@
 //! ends by itself (for example "--headless --realtime --frames 900").
 //! With BTM_LOBBY_E2E_MOD, the path of a mod's manifest whose Lua files lie beside it, the host publishes
 //! that mod from a local web server and the match is played with it; btm must be built with mods.
+//! Several manifests are separated by commas.
+//! With BTM_LOBBY_E2E_COMPUTERS, names from the host's list of AIs separated by commas (for example "Raider,Computer"),
+//! a computer player plays with each. BTM_LOBBY_E2E_MAP names a map with enough start positions.
 //! With BTM_LOBBY_E2E_BAN, a unit's id such as ARMSOLAR, the host bans that unit.
 
 use std::io::{BufRead, BufReader, Write};
@@ -23,6 +26,8 @@ use lobby_core::{Identity, Settings};
 use lobby_net::{Mode, Outcome};
 
 const MATCH_WAIT: u64 = 600;
+/// How btm's own AI is shown. A new computer player has it, and there is no list without an AI of a mod.
+const OWN_AI: &str = "Computer";
 
 fn player(dir: &Path) -> Driver {
     std::fs::create_dir_all(dir).unwrap();
@@ -73,12 +78,18 @@ fn serve(dir: PathBuf) -> String {
 }
 
 /// The host publishes the mod and puts it in the room, and the guest downloads it from there.
-async fn play_with_mod(clock: &Clock, host: &mut Driver, guest: &mut Driver, manifest: &Path) {
+async fn play_with_mod(
+    clock: &Clock,
+    host: &mut Driver,
+    guest: &mut Driver,
+    manifest: &Path,
+    id: String,
+) {
     let addr = serve(manifest.parent().unwrap().to_path_buf());
     let name = manifest.file_name().unwrap().to_str().unwrap();
     let digest = sha256(&std::fs::read(manifest).unwrap());
     host.send(Msg::Mods(ModMsg::OpenPublish));
-    host.send(Msg::Mods(ModMsg::PublishId("e2e".into())));
+    host.send(Msg::Mods(ModMsg::PublishId(id)));
     host.send(Msg::Mods(ModMsg::PublishUrl(format!(
         "http://{addr}/1/{name}"
     ))));
@@ -110,6 +121,37 @@ async fn play_with_mod(clock: &Clock, host: &mut Driver, guest: &mut Driver, man
     guest.send(Msg::Mods(ModMsg::Confirm));
     until(clock, host, guest, 30, "the guest has the mod", |_, g| {
         g.installed_mod(&digest).is_some() && g.mod_prompt().is_none()
+    })
+    .await;
+}
+
+/// The host adds a computer player for each label, and picks the AI that its list shows so.
+async fn play_with_computers(
+    clock: &Clock,
+    host: &mut Driver,
+    guest: &mut Driver,
+    labels: &[String],
+) {
+    until(clock, host, guest, 30, "the host can pick AIs", |h, _| {
+        let choices = h.computer_choices();
+        let mut of_mods = labels.iter().filter(|l| *l != OWN_AI);
+        of_mods.all(|l| choices.iter().any(|c| c.label == *l))
+    })
+    .await;
+    for (slot, label) in (2..).zip(labels) {
+        host.send(Msg::AddComputer(slot));
+        if label != OWN_AI {
+            let mut choices = host.lobby().computer_choices().into_iter();
+            let choice = choices.find(|c| c.label == *label).unwrap();
+            host.send(Msg::SeatComputer(slot, choice.computer));
+        }
+    }
+    until(clock, host, guest, 30, "both see the AIs", |h, g| {
+        [h, g].iter().all(|l| {
+            let rows = l.seat_rows();
+            let shown = rows.iter().skip(2).map(|r| &r.label);
+            shown.eq(labels)
+        })
     })
     .await;
 }
@@ -207,7 +249,13 @@ fn two_lobbies_host_join_chat_and_play_a_match() {
 
         host.send(Msg::OpenHostForm);
         host.send(Msg::HostTitle("e2e match".into()));
-        host.send(Msg::HostSeats(2));
+        let computers: Vec<String> = std::env::var("BTM_LOBBY_E2E_COMPUTERS")
+            .map(|v| v.split(',').map(str::to_string).collect())
+            .unwrap_or_default();
+        host.send(Msg::HostSeats(2 + computers.len()));
+        if let Ok(map) = std::env::var("BTM_LOBBY_E2E_MAP") {
+            host.send(Msg::HostMap(map));
+        }
         host.send(Msg::HostBtm(BtmChoice::Local));
         host.send(Msg::LocalPath(btm.clone()));
         host.send(Msg::CheckBtm);
@@ -343,7 +391,13 @@ fn two_lobbies_host_join_chat_and_play_a_match() {
             eprintln!("the guest plays in {green}");
         }
         if let Ok(m) = std::env::var("BTM_LOBBY_E2E_MOD") {
-            play_with_mod(&clock, &mut host, &mut guest, Path::new(&m)).await;
+            for (i, m) in m.split(',').enumerate() {
+                let id = format!("e2e-{i}");
+                play_with_mod(&clock, &mut host, &mut guest, Path::new(m), id).await;
+            }
+        }
+        if !computers.is_empty() {
+            play_with_computers(&clock, &mut host, &mut guest, &computers).await;
         }
         if let Ok(unit) = std::env::var("BTM_LOBBY_E2E_BAN") {
             host.send(Msg::Bans(BanMsg::Open));

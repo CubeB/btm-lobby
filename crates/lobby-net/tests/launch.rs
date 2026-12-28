@@ -161,6 +161,7 @@ fn host(net_out: PathBuf) -> HostLaunch {
                 color: 0,
                 rgb: None,
                 ai: false,
+                computer: None,
             },
             Seat {
                 side: Side::Core,
@@ -168,6 +169,7 @@ fn host(net_out: PathBuf) -> HostLaunch {
                 color: 1,
                 rgb: None,
                 ai: true,
+                computer: None,
             },
         ],
         commander_death: false,

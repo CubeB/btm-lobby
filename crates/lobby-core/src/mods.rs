@@ -38,6 +38,8 @@ pub const MOD_WORD_MAX: usize = 64;
 pub const BANS_MAX: usize = 1000;
 /// The longest unit name btm keeps, in bytes.
 const UNIT_NAME_MAX: usize = 31;
+/// The longest name of an AI that a mod offers, in bytes.
+const COMPUTER_NAME_MAX: usize = 32;
 const URL_MAX: usize = 2048;
 const FALLBACKS_MAX: usize = 16;
 const PART_URLS_MAX: usize = 256;
@@ -131,6 +133,13 @@ pub fn is_unit_name(s: &str) -> bool {
     (1..=UNIT_NAME_MAX).contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+}
+
+/// Whether an AI that a mod offers can have this name.
+pub fn is_computer_name(s: &str) -> bool {
+    (1..=COMPUTER_NAME_MAX).contains(&s.len())
+        && s.bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
 }
 
 fn is_setting_name(s: &str) -> bool {
