@@ -3440,7 +3440,7 @@ impl Lobby {
         }
         let name = self.settings.name.clone();
         let config_dir = self.config_dir.clone();
-        let mods = self.mod_set(self.room_mods().unwrap_or_default());
+        let mods = self.room_mod_set();
         let Session::Host(h) = &mut self.session else {
             return Vec::new();
         };
@@ -3569,7 +3569,7 @@ impl Lobby {
         let game_dir = self.settings.game_dir.clone();
         let config_dir = self.config_dir.clone();
         let now = self.now;
-        let mods = self.mod_set(self.room_mods().unwrap_or_default());
+        let mods = self.room_mod_set();
         let Session::Guest(g) = &mut self.session else {
             return Vec::new();
         };

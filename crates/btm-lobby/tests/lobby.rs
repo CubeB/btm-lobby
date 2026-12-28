@@ -5327,10 +5327,86 @@ fn single_player_needs_no_relay_and_goes_back_to_its_form() {
     l.update(Msg::Connected(Ok(2)));
     l.update(Msg::OpenHostForm);
     l.update(Msg::Mods(ModMsg::Add(m.digest)));
-    l.update(Msg::Mods(ModMsg::Set(0, "tracks".into(), "0".into())));
     let row = &l.room_mod_rows()[0];
-    assert_eq!(row.settings.len(), 1, "a room leaves out each player's own");
+    let tracks = &row.settings[1];
+    assert!(!row.settings[0].own && tracks.own);
+    assert_eq!(tracks.value, "0", "as in the last game");
     assert!(l.room_mods().unwrap()[0].settings.is_empty());
+
+    // back to playing alone, with what was picked for a room
+    let fx = l.update(Msg::Mods(ModMsg::Set(0, "tracks".into(), "1".into())));
+    assert_eq!(kinds(&fx), ["save"]);
+    l.update(Msg::CloseHostForm);
+    l.update(Msg::OpenSinglePlayer);
+    l.update(Msg::Mods(ModMsg::Add(m.digest)));
+    assert!(l.room_mods().unwrap()[0].settings.is_empty());
+    l.update(Msg::Mods(ModMsg::Set(0, "tracks".into(), "0".into())));
+    l.update(Msg::Mods(ModMsg::Remove(0)));
+    l.update(Msg::Mods(ModMsg::Add(m.digest)));
+    assert_eq!(l.room_mods().unwrap()[0].settings["tracks"], "0");
+}
+
+#[test]
+fn each_player_of_a_room_keeps_their_own_mod_settings() {
+    let own = |more: &str| {
+        asking(
+            "Snow",
+            &format!(
+                r#""settings": [{{"name": "deep", "type": "bool", "default": false}}, {{"name": "tracks", "type": "bool", "default": true, "scope": "client"}}{more}]"#
+            ),
+        )
+    };
+    let snow = own("");
+    let (mut w, hk, gk) = seated();
+    w.send(hk, scanned(&[&snow]));
+    w.send(hk, Msg::Mods(ModMsg::Add(snow.digest)));
+    for pk in [hk, gk] {
+        w.send(pk, plays_mods());
+        w.send(pk, scanned(&[&snow]));
+        takes_mods(&mut w, pk);
+    }
+    readies(&mut w, gk);
+    w.take(&hk);
+    w.take(&gk);
+
+    w.send(gk, Msg::Mods(ModMsg::Set(0, "deep".into(), "1".into())));
+    assert!(w.take(&gk).is_empty(), "that one is the host's");
+    w.send(gk, Msg::Mods(ModMsg::Set(0, "tracks".into(), "0".into())));
+    let kept = match &w.take(&gk)[..] {
+        [Effect::SaveSettings(s)] => s.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(w.get(&gk).room_mod_rows()[0].settings[1].value, "0");
+    assert_eq!(w.get(&hk).room_mod_rows()[0].settings[1].value, "1");
+    assert!(w.get(&hk).room_mods().unwrap()[0].settings.is_empty());
+    assert_eq!(w.get(&hk).check_start(), Ok(()), "nobody is asked again");
+
+    w.send(hk, Msg::Start);
+    let fx = w.take(&hk);
+    let host = fx.iter().find_map(|e| match e {
+        Effect::StartHost { launch, .. } => Some(&launch.mods.mods[0]),
+        _ => None,
+    });
+    assert!(host.unwrap().client_settings.is_empty());
+    w.send(hk, Msg::BtmStarted(Ok(())));
+    let guest = match &w.take(&gk)[..] {
+        [Effect::StartGuest { launch, .. }] => launch.mods.mods[0].clone(),
+        other => panic!("{other:?}"),
+    };
+    assert!(guest.settings.is_empty());
+    let tracks = ("tracks".to_string(), "0".to_string());
+    assert_eq!(guest.client_settings, [tracks]);
+
+    // the next start of the lobby, with a newer version of the mod
+    let newer = own(r#", {"name": "dim", "type": "bool", "default": false}"#);
+    let (mut l, _) = Lobby::new("/cfg".into(), kept, gk, NOW);
+    l.update(scanned(&[&newer]));
+    l.update(Msg::Connected(Ok(2)));
+    l.update(Msg::OpenHostForm);
+    l.update(Msg::Mods(ModMsg::Add(newer.digest)));
+    let row = &l.room_mod_rows()[0];
+    let tracks = row.settings.iter().find(|s| s.name == "tracks").unwrap();
+    assert_eq!(tracks.value, "0");
 }
 
 #[test]
@@ -5489,6 +5565,11 @@ fn each_player_of_a_room_is_warned_of_their_own_shaders() {
     let says = w.get(&gk).shader_warning().unwrap();
     assert!(says.starts_with("Slop, Haze won't look right"), "{says}");
     assert_eq!(w.get(&hk).shader_warning(), None);
+    for (at, on) in [(1, "0"), (2, "1")] {
+        w.send(gk, Msg::Mods(ModMsg::Set(at, "haze".into(), on.into())));
+    }
+    let says = w.get(&gk).shader_warning().unwrap();
+    assert!(says.starts_with("Slop, Fog won't look right"), "{says}");
 }
 
 #[test]

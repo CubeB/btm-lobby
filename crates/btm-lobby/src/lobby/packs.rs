@@ -572,6 +572,11 @@ impl Lobby {
                 }
                 ok
             });
+            if single {
+                for (name, value) in self.own_settings(&manifest) {
+                    m.settings.entry(name).or_insert(value);
+                }
+            }
         }
         let bans = list.iter().flat_map(|m| m.bans.iter().cloned());
         let bans: BTreeSet<String> = bans.collect();
