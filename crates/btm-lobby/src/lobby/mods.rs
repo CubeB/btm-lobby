@@ -1490,6 +1490,18 @@ impl Lobby {
         fx
     }
 
+    /// The version of a mod of the list that is here, when the list has a newer one.
+    pub fn installed_version(&self, r: &ModRow) -> Option<ModLabel> {
+        if r.offer != Offer::Update {
+            return None;
+        }
+        let versions = self.with_versions(&r.label.digest);
+        let mut here = self.mods.installed.iter();
+        // the newest copy is first
+        let m = here.find(|m| versions.contains(&m.digest))?;
+        Some(self.mod_label(&m.digest))
+    }
+
     /// Whether the room or the host form has another version of a mod of the list.
     pub fn has_other_version_in_game(&self, r: &ModRow) -> bool {
         let versions = self.with_versions(&r.label.digest);

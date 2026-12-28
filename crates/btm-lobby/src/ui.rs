@@ -2919,7 +2919,7 @@ fn mod_row(lobby: &Lobby, r: ModRow, narrow: bool) -> Element<'static, Msg> {
     }
     row![info]
         .push((!narrow).then(|| quiet("Details").on_press(open)))
-        .push(mod_actions(lobby, &r))
+        .push(mod_actions(lobby, &r, narrow))
         .spacing(GAP * 3.0)
         .align_y(Alignment::Center)
         .into()
@@ -2968,9 +2968,9 @@ fn asked_to_uninstall(lobby: &Lobby, r: &ModRow) -> Option<Element<'static, Msg>
 
 /// What the player can do with a mod: put it in the game they are setting up, or else install
 /// and uninstall it.
-fn mod_actions(lobby: &Lobby, r: &ModRow) -> Element<'static, Msg> {
+fn mod_actions(lobby: &Lobby, r: &ModRow, narrow: bool) -> Element<'static, Msg> {
     if lobby.can_edit_mods() {
-        return game_action(lobby, r);
+        return game_action(lobby, r, narrow);
     }
     let install = act(ModMsg::Install(r.label.digest, r.label.author));
     let get: Element<'static, Msg> = match r.offer {
@@ -3005,7 +3005,7 @@ fn is_local(lobby: &Lobby, r: &ModRow) -> bool {
 }
 
 /// What a mod's row offers while the player chooses mods for a game.
-fn game_action(lobby: &Lobby, r: &ModRow) -> Element<'static, Msg> {
+fn game_action(lobby: &Lobby, r: &ModRow, narrow: bool) -> Element<'static, Msg> {
     if let Some(at) = lobby.place_in_game(r) {
         return row![
             text("Added").style(text::success),
@@ -3037,18 +3037,29 @@ fn game_action(lobby: &Lobby, r: &ModRow) -> Element<'static, Msg> {
         .align_y(Alignment::Center)
         .into();
     }
-    match r.offer {
-        Offer::Installed => button(text("Add").width(Fill).center())
-            .style(button::accept)
-            .width(ADD_WIDTH)
-            .on_press(choose)
-            .into(),
-        Offer::Install | Offer::Update => button(text("Install and add").width(Fill).center())
-            .style(button::outlined)
-            .width(ADD_WIDTH)
-            .on_press(choose)
-            .into(),
+    let here = lobby.installed_version(r).map(|l| {
+        let label = format!("Add {}", l.version);
+        quiet(label.trim_end().to_string()).on_press(act(ModMsg::Add(l.digest)))
+    });
+    let (label, style): (_, fn(&Theme, _) -> _) = match r.offer {
+        Offer::Installed => ("Add", button::accept),
+        Offer::Install | Offer::Update => ("Install and add", button::outlined),
+    };
+    let add = button(text(label).width(Fill).center())
+        .style(style)
+        .width(ADD_WIDTH)
+        .on_press(choose);
+    if narrow {
+        // beside each other they would leave the name no room
+        let both = column![].push(here).push(add).spacing(GAP);
+        return both.align_x(Alignment::Center).into();
     }
+    row![]
+        .push(here)
+        .push(add)
+        .spacing(GAP * 3.0)
+        .align_y(Alignment::Center)
+        .into()
 }
 
 /// The start of a mod's description, and all of it under the pointer.

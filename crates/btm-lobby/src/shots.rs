@@ -1378,6 +1378,11 @@ fn shots_of_people_mods_and_settings() {
 
 /// A lobby with one installed mod for each of `names`, all of which have a newer version.
 fn outdated(names: &[&str]) -> Lobby {
+    outdated_with(names).0
+}
+
+/// The same with what the relays have of those mods.
+fn outdated_with(names: &[&str]) -> (Lobby, Vec<ModListing>, Vec<ModVersion>) {
     let (mut l, _) = lobby("Vesper");
     let keys = Identity::generate();
     let mut store = Vec::new();
@@ -1432,9 +1437,9 @@ fn outdated(names: &[&str]) -> Lobby {
     });
     l.update(Msg::Mods(ModMsg::Updates {
         mods: asked.expect("a look for updates"),
-        result: Ok((listings, versions)),
+        result: Ok((listings.clone(), versions.clone())),
     }));
-    l
+    (l, listings, versions)
 }
 
 #[test]
@@ -1451,6 +1456,20 @@ fn shots_of_mod_updates() {
     shot("games-mod-updates-narrow", "Frost", narrow, &l);
     l.update(Msg::Mods(ModMsg::ShowUpdates));
     shot("mods-updates", "Rust", WIDE, &l);
+
+    let (mut l, listings, versions) = outdated_with(&["Hotkeys", "Christmas"]);
+    l.update(Msg::OpenHostForm);
+    let fx = l.update(Msg::Tab(Tab::Mods));
+    let token = fx.into_iter().find_map(|e| match e {
+        Effect::Mods(ModEffect::Catalog { token, .. }) => Some(token),
+        _ => None,
+    });
+    l.update(Msg::Mods(ModMsg::Catalog {
+        token: token.expect("a catalog query"),
+        result: Ok((listings, versions)),
+    }));
+    shot("mods-updates-for-game-narrow", "Frost", narrow, &l);
+    shot("mods-updates-for-game", "Rust", WIDE, &l);
 
     let mut pair = room_of(
         [

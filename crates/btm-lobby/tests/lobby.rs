@@ -9708,3 +9708,28 @@ fn an_update_goes_with_the_form_it_was_for() {
     l.update(got(token, &keys2));
     assert_eq!(digests(&l), [keys.digest], "another game");
 }
+
+#[test]
+fn an_installed_version_can_be_added_when_a_newer_one_is_listed() {
+    let ann = Identity::generate();
+    let [one, two] = ["1", "2"].map(|v| a_mod("Keys", v));
+    let (mut l, _) = follows_ann(&ann, &[(&one, NOW - 9)], 1);
+    let token = catalog_of(&l.update(Msg::Tab(Tab::Mods)));
+    let (listing, second) = published(&ann, &two, NOW);
+    let (_, first) = published(&ann, &one, NOW - 9);
+    l.update(Msg::Mods(ModMsg::Catalog {
+        token,
+        result: Ok((vec![listing], vec![second, first])),
+    }));
+    l.update(Msg::Tab(Tab::Games));
+    l.update(Msg::OpenHostForm);
+    l.update(Msg::Tab(Tab::Mods));
+    let rows = l.mod_rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].label.digest, two.digest);
+    let here = l.installed_version(&rows[0]).unwrap();
+    assert_eq!((here.digest, here.version.as_str()), (one.digest, "1"));
+    l.update(Msg::Mods(ModMsg::Add(here.digest)));
+    assert_eq!(digests(&l), [one.digest]);
+    assert!(l.has_other_version_in_game(&rows[0]));
+}
