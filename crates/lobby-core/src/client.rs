@@ -25,8 +25,8 @@ use crate::error::{Error, Result};
 use crate::identity::Identity;
 use crate::marks::{MarkChange, ModKey, ModMark, Subject, Vote, mod_mark_kind};
 use crate::mods::{
-    Digest, MOD_TAG, ModDraft, ModListing, ModVersion, mod_listing_kind, mod_version_kind,
-    source_url,
+    Digest, MOD_TAG, ModDraft, ModListing, ModVersion, listing_withdrawal, mod_listing_kind,
+    mod_version_kind, source_url,
 };
 use crate::packs::{PACK_TAG, PackContent, PackKey, PublishedPack, pack_kind, withdrawal};
 use crate::protocol::{
@@ -718,7 +718,7 @@ impl LobbyClient {
         let have: HashSet<EventId> = versions.iter().map(|v| v.id).collect();
         let missing: Vec<EventId> = listings
             .iter()
-            .map(|l| l.version)
+            .filter_map(|l| Some(l.latest?.version))
             .filter(|id| !have.contains(id))
             .collect();
         if !missing.is_empty() {
@@ -805,21 +805,30 @@ impl LobbyClient {
 
     /// Publishes a version of a mod, then the listing that points at it.
     pub async fn publish_mod(&self, draft: &ModDraft) -> Result<()> {
-        let filter = Filter::new()
-            .kind(mod_listing_kind())
-            .author(self.public_key())
-            .identifier(draft.mod_id.as_str());
         let now = Timestamp::now();
-        // relays keep the listing with the later created_at, as with the follow list
-        let listing_at = self
-            .fetch_asked(filter)
-            .await?
-            .iter()
-            .map(|e| e.created_at + 1)
-            .fold(now, Ord::max);
+        let listing_at = self.after_listing(&draft.mod_id, now).await?;
         let (version, listing) = draft.to_events(&self.keys, now, listing_at)?;
         self.publish(&version).await?;
         self.publish(&listing).await
+    }
+
+    /// Takes a published mod of the player's down: the lists have it no more. Its versions stay on
+    /// the relays, for the rooms and mod packs that name them.
+    pub async fn withdraw_mod(&self, mod_id: &str) -> Result<()> {
+        let at = self.after_listing(mod_id, Timestamp::now()).await?;
+        let gone = listing_withdrawal(mod_id, &self.keys, at)?;
+        self.publish(&gone).await
+    }
+
+    /// When to date the next listing of a mod of the player's: relays keep the one with the later
+    /// `created_at`, as with the follow list.
+    async fn after_listing(&self, mod_id: &str, now: Timestamp) -> Result<Timestamp> {
+        let filter = Filter::new()
+            .kind(mod_listing_kind())
+            .author(self.public_key())
+            .identifier(mod_id);
+        let there = self.fetch_asked(filter).await?;
+        Ok(there.iter().map(|e| e.created_at + 1).fold(now, Ord::max))
     }
 
     /// The version events with these ids.

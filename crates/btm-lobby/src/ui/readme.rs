@@ -18,7 +18,7 @@ use lobby_core::text::{clean_lines, clean_text, has_hidden_in_lines};
 
 use super::selectable::selectable;
 use super::{asked_to_uninstall, comments, covering, is_local, mod_actions, mod_author, row_title};
-use crate::theme::{self, GAP, PAD, TEXT, button, small, strip, title};
+use crate::theme::{self, GAP, PAD, TEXT, button, quiet, small, strip, title};
 use crate::worlds;
 
 /// The most settings and versions a page names.
@@ -56,7 +56,10 @@ pub(super) fn layer<'a>(
         None if shown.as_ref().is_some_and(|m| is_local(lobby, m)) => {}
         None => about.push(small("The lobby has no README for this mod.").into()),
     }
-    let question = shown.as_ref().and_then(|m| asked_to_uninstall(lobby, m));
+    let question = shown.as_ref().and_then(|m| {
+        let uninstall = asked_to_uninstall(lobby, m);
+        uninstall.or_else(|| asked_to_withdraw(lobby, m, narrow))
+    });
     let page = column![theme::light(head(lobby, shown.as_ref(), narrow), narrow)]
         .push(question.map(|q| theme::news(q, narrow)))
         .push(
@@ -96,16 +99,46 @@ fn head(lobby: &Lobby, m: Option<&ModRow>, narrow: bool) -> Element<'static, Msg
     .push(repo)
     .spacing(4.0)
     .width(Fill);
-    let actions = row![mod_actions(lobby, m), back]
+    let withdraw = lobby.can_withdraw(m).map(|id| {
+        let ask = ModMsg::AskWithdraw(Some(id));
+        quiet("Take down").on_press(super::act(ask))
+    });
+    let actions = row![mod_actions(lobby, m)]
+        .push(withdraw)
+        .push(back)
         .spacing(GAP * 3.0)
         .align_y(Alignment::Center);
     if narrow {
-        return column![words, actions].spacing(GAP).into();
+        return column![words, actions.wrap()].spacing(GAP).into();
     }
     row![words, actions]
         .spacing(GAP * 3.0)
         .align_y(Alignment::Center)
         .into()
+}
+
+/// The question whether to take down the player's own mod, when they are asked about it.
+fn asked_to_withdraw(lobby: &Lobby, m: &ModRow, narrow: bool) -> Option<Element<'static, Msg>> {
+    let id = lobby.can_withdraw(m)?;
+    (lobby.withdrawing()? == id).then(|| {
+        let says = format!(
+            "Take down {}? No player's list of mods will have it. Those who have it keep it, and games can still use it.",
+            m.label.name
+        );
+        let answers = row![
+            quiet("Keep").on_press(super::act(ModMsg::AskWithdraw(None))),
+            button("Take down").on_press(super::act(ModMsg::Withdraw)),
+        ]
+        .spacing(GAP * 3.0)
+        .align_y(Alignment::Center);
+        if narrow {
+            return column![text(says), answers].spacing(GAP).into();
+        }
+        row![text(says).width(Fill), answers]
+            .spacing(GAP * 3.0)
+            .align_y(Alignment::Center)
+            .into()
+    })
 }
 
 /// What the lobby knows of a mod, a named row each.

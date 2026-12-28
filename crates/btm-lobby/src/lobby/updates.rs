@@ -69,7 +69,7 @@ pub(super) struct Updates {
     told_who: HashSet<Digest>,
     /// The key that alone published a mod, when they last did.
     sole: HashMap<Digest, PublicKey>,
-    listings: Vec<ModListing>,
+    pub(super) listings: Vec<ModListing>,
     pub(super) versions: Vec<ModVersion>,
     found: Vec<ModUpdate>,
     /// The update each mod had at the last answer about it, so that the desktop is told only of

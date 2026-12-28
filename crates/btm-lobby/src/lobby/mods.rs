@@ -154,6 +154,8 @@ pub enum ModEffect {
     Uninstall(Vec<Digest>),
     /// Answered by `ModMsg::Published`.
     Publish(Box<ModDraft>),
+    /// Takes the player's mod of this id down; answered by `ModMsg::Withdrawn`.
+    Withdraw(String),
     /// Asks a btm which mods it plays; answered by `ModMsg::Support`.
     Support(PathBuf),
     /// Has a btm check a room's mods; answered by `ModMsg::SetChecked`.
@@ -185,6 +187,10 @@ pub enum ModMsg {
     AskUninstall(Option<Digest>),
     /// Uninstalls the mod asked about.
     Uninstall,
+    /// Asks whether to take the player's published mod of this id down, or takes the question back.
+    AskWithdraw(Option<String>),
+    /// Takes down the mod asked about.
+    Withdraw,
     /// Opens the download prompt for the room's missing mods.
     Download,
     /// Starts the download the prompt shows.
@@ -280,6 +286,10 @@ pub enum ModMsg {
         result: Result<Box<ModDraft>, String>,
     },
     Published(Result<(), String>),
+    Withdrawn {
+        id: String,
+        result: Result<(), String>,
+    },
     Support {
         program: PathBuf,
         /// `None` when it plays no mods.
@@ -598,6 +608,8 @@ pub(super) struct Mods {
     page: usize,
     /// The mod the player is asked about before it is uninstalled.
     uninstalling: Option<Digest>,
+    /// The id of the published mod the player is asked about before it is taken down.
+    pub(super) withdrawing: Option<String>,
     pub(super) listings: Vec<ModListing>,
     pub(super) listed: Vec<ModVersion>,
     /// The relays have been asked for the player's own mods, and answered.
@@ -831,7 +843,14 @@ impl Lobby {
     /// downloaded again: `None` until the relays have said, for every copy that would go.
     pub fn uninstalling(&self) -> Option<(Digest, Option<bool>)> {
         let d = self.mods.uninstalling?;
-        let known = self.known_versions().any(|v| v.digest == d);
+        let mut versions = self.known_versions();
+        let known = versions.any(|v| {
+            let key = v.mod_id.clone().map(|id| ModKey {
+                author: v.author,
+                id,
+            });
+            v.digest == d && !key.is_some_and(|k| self.is_withdrawn(&k))
+        });
         let asked = || {
             let mut all = self.to_uninstall(&d).into_iter().chain([d]);
             all.all(|d| self.mods.found.contains_key(&d))
@@ -890,6 +909,65 @@ impl Lobby {
             return self.fail("Your game plays with this mod. Remove it there first.");
         }
         vec![Effect::Mods(ModEffect::Uninstall(all))]
+    }
+
+    /// Whether the author of a mod took it down, as far as the lobby has heard.
+    fn is_withdrawn(&self, key: &ModKey) -> bool {
+        let known = self.mods.listings.iter().chain(&self.updates.listings);
+        let newest = known
+            .filter(|l| ModKey::from(*l) == *key)
+            .max_by_key(|l| (l.created_at, l.latest.is_none()));
+        newest.is_some_and(|l| l.latest.is_none())
+    }
+
+    /// The id of a mod that the player can take down: one they published themselves. Not while
+    /// they choose mods for a game, as with uninstalling.
+    pub fn can_withdraw(&self, r: &ModRow) -> Option<String> {
+        let key = r.key.as_ref().filter(|k| k.author == self.me)?;
+        if self.can_edit_mods() {
+            return None;
+        }
+        (!self.is_withdrawn(key)).then(|| key.id.clone())
+    }
+
+    /// The id of the player's mod they are asked about before it is taken down.
+    pub fn withdrawing(&self) -> Option<&str> {
+        self.mods.withdrawing.as_deref()
+    }
+
+    fn withdraw_mod(&mut self) -> Vec<Effect> {
+        let Some(id) = self.mods.withdrawing.take() else {
+            return Vec::new();
+        };
+        // the mod could be the one being published
+        if self.is_publishing_mod() {
+            return self.fail("Wait until the lobby has finished with the other mod.");
+        }
+        vec![Effect::Mods(ModEffect::Withdraw(id))]
+    }
+
+    /// The player's mod was taken down: no list has it, whether or not the relays answer again.
+    fn withdrawn(&mut self, id: &str) {
+        let me = self.me;
+        let theirs = |l: &&mut ModListing| l.author == me && l.mod_id == id;
+        for l in self.mods.listings.iter_mut().filter(theirs) {
+            l.latest = None;
+        }
+        for l in self.updates.listings.iter_mut().filter(theirs) {
+            l.latest = None;
+        }
+        for p in &mut self.trail.profiles {
+            if let Loaded::Ready((listings, _)) = &mut p.mods {
+                for l in listings.iter_mut().filter(theirs) {
+                    l.latest = None;
+                }
+            }
+        }
+        self.settle_updates();
+        self.close_page_of(&ModKey {
+            author: me,
+            id: id.to_string(),
+        });
     }
 
     /// Why the store can't be read.
@@ -1146,8 +1224,10 @@ impl Lobby {
             }
         }
         let latest = listings.iter().filter_map(|l| {
+            // one that was taken down has none, and hides the versions the relays still have
+            let latest = l.latest?;
             named
-                .get(&(l.author, l.version, l.digest))
+                .get(&(l.author, latest.version, latest.digest))
                 // the relays lost the version it names
                 .or_else(|| newest.get(&(l.author, l.mod_id.as_str())))
                 .map(|v| (*v, l.readme.clone()))
@@ -1941,7 +2021,7 @@ impl Lobby {
     pub(super) fn latest_of(&self, key: &ModKey) -> Option<Digest> {
         let mut listings = self.mods.listings.iter();
         let listing = listings.find(|l| ModKey::from(*l) == *key)?;
-        Some(listing.digest)
+        Some(listing.latest?.digest)
     }
 
     /// The packs, and how many of the last matches, that need what the player is asked about
@@ -2390,6 +2470,16 @@ impl Lobby {
 
             ModMsg::AskUninstall(d) => return self.ask_uninstall(d),
             ModMsg::Uninstall => return self.uninstall(),
+            ModMsg::AskWithdraw(id) => self.mods.withdrawing = id,
+            ModMsg::Withdraw => return self.withdraw_mod(),
+            ModMsg::Withdrawn { id, result: Ok(()) } => {
+                self.withdrawn(&id);
+                self.notice = Some("The mod is taken down.".into());
+                return self.refresh_mods();
+            }
+            ModMsg::Withdrawn { result: Err(e), .. } => {
+                return self.fail(&format!("Could not take the mod down: {e}"));
+            }
             ModMsg::Uninstalled(result) => {
                 if let Err(e) = result {
                     self.notice = Some(format!("Could not uninstall the mod: {e}"));
