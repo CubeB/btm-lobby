@@ -21,6 +21,7 @@ use btm_lobby::lobby::comments::CommentMsg;
 use btm_lobby::lobby::dms::DmMsg;
 use btm_lobby::lobby::links::LinkMsg;
 use btm_lobby::lobby::mods::ModMsg;
+use btm_lobby::lobby::packs::PackMsg;
 use btm_lobby::services::BtmFiles;
 use btm_lobby::{Effect, Lobby, Msg, Services, Sub};
 use iced::widget::{operation, scrollable::RelativeOffset};
@@ -148,6 +149,7 @@ fn update(app: &mut App, (of, msg): Tagged) -> Task<Tagged> {
         worlds::choose(name);
     }
     let imports = matches!(msg, Msg::Backup(BackupMsg::OpenImport));
+    let names = matches!(msg, Msg::Packs(PackMsg::SaveGame | PackMsg::Bookmark(_)));
     let mut effects = app.lobby.update(msg);
     let anew = effects
         .extract_if(.., |e| matches!(e, Effect::Reload(_)))
@@ -158,6 +160,9 @@ fn update(app: &mut App, (of, msg): Tagged) -> Task<Tagged> {
     }
     if imports {
         task = Task::batch([task, operation::focus(ui::backup::INPUT)]);
+    }
+    if names {
+        task = Task::batch([task, operation::focus(ui::PACK_NAME)]);
     }
     if sent {
         // Pressing Send takes the focus from the input.
