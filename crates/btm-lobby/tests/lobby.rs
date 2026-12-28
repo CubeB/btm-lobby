@@ -9597,3 +9597,13 @@ fn a_watcher_starts_btm_once_the_host_knows_its_address() {
     assert!(!kinds(&w.take(&hk)).contains(&"kill"));
     assert!(matches!(w.get(&hk).session(), Session::Host(_)));
 }
+
+#[test]
+fn a_player_blocked_during_the_match_is_not_helped_back() {
+    let (mut w, hk, gk) = playing();
+    w.send(hk, Msg::Block(gk));
+    w.take(&hk);
+    w.send(gk, dropped(Outcome::ConnectionLost, 3));
+    goes_back(&mut w, gk);
+    assert!(!kinds(&w.take(&hk)).contains(&"tell-btm"));
+}

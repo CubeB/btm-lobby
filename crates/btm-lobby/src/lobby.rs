@@ -15,7 +15,7 @@ use lobby_core::protocol::{
 };
 use lobby_core::room::{
     Admit, ChatLine, GuestEvent, GuestStatus, GuestView, LaunchPlan, Near, Outgoing, PlayerKind,
-    Room, RoomError, RoomSetup, SeatChange,
+    Room, RoomError, RoomSetup, RoomState, SeatChange,
 };
 use lobby_core::settings::{BtmConfig, Settings, check_relay_url, clean_name, run_dir};
 use lobby_core::{Nsec, PublicKey};
@@ -3704,7 +3704,10 @@ impl Lobby {
                 let Some(room) = h.room.as_mut() else {
                     return Vec::new();
                 };
-                if is_blocked && room.guest(&m.sender).is_none() {
+                // a seat of a running match stays, but its player gets nothing more
+                if is_blocked
+                    && (room.guest(&m.sender).is_none() || room.state() == RoomState::Started)
+                {
                     room.bar(&m.sender);
                 }
                 // btm has no timeout of its own while waiting for players
@@ -3725,6 +3728,7 @@ impl Lobby {
                 let has_joined = !was_guest && room.guest(&m.sender).is_some();
                 let mut fx = host_changes(h.room.as_ref(), before, out);
                 if let Some(heard) = heard
+                    && !is_blocked
                     && self.btm == BtmState::Running
                 {
                     if h.room.as_ref().is_some_and(|r| r.is_watching(&heard.from)) {
