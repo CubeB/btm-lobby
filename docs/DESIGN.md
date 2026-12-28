@@ -31,9 +31,10 @@ A relay can send any signed event to any question. Where one that doesn't match 
 ### 2.1 Game listing: kind 30777 (addressable), signed by the host
 
 - Tags: `["d", <game id: 16 random lowercase hex digits>]`, `["t", "btm-lobby"]`, `["expiration", <now + 120 s>]` (NIP-40).
-- Content: `{"v":1, "title", "map", "commander_death": 0|1, "ask": 0|1, "btm": <the room's build, below>, "seats": [{"slot", "kind": "open"|"human"|"ai", "name"?, "pubkey"? (hex), "side": "ARM"|"CORE", "color": 0-9, "rgb"?, "team": 0-4}], "state": "open"|"started"|"closed", "mods"?, "mods_rev"?}`.
+- Content: `{"v":1, "title", "map", "commander_death": 0|1, "ask": 0|1, "btm": <the room's build, below>, "seats": [{"slot", "kind": "open"|"human"|"ai", "name"?, "pubkey"? (hex), "side": "ARM"|"CORE", "color": 0-9, "rgb"?, "team": 0-4, "computer"?}], "state": "open"|"started"|"closed", "mods"?, "mods_rev"?}`.
 - `btm`: the build the room runs (6). A release is its release id: the tag (`v0.2.0`); 1 to 64 of `A-Z a-z 0-9 . _ -`, starting with a letter or digit. A local build is `local ` and its version label (3.4): `local 0.2.0 (5da2922+dirty)`. A lobby that can't read the field shows the game but can't join it.
 - `rgb`: six hex digits of red, green and blue, the colour every player sees that seat in. The seat keeps its `color`, which btm still needs, and a lobby from before `rgb` shows that one.
+- `computer`: `{"mod": <mod digest>, "name": <name>}`, only on a seat of kind `ai`: the AI that plays it, one that a mod of the room offers (7.15). `name` is 1 to 32 of `a-z 0-9 _ -`. Without it btm's own AI plays. Anything else there makes the listing or `room` an error, as a bad colour does. A lobby from before it ignores the field and shows "Computer".
 - `ask`: 1 when some keys must ask the host before they get a seat (2.5), that is when the room's join rule isn't Everyone. A listing without it is read as 0. The games list shows "Ask to join" on its rows.
 - `mods`: the room's mods in load order, `[{"digest": <mod digest, 7>, "settings"?: {<name>: <value as text>}, "bans"?: [<unit>]}]` (`bans`: 7.9). At most 64, no digest twice, setting names and values at most 64 characters, 16 KiB of JSON in all. Without it the room plays the base game. `mods_rev` (0 without it) counts the changes of `mods`. A lobby that can't read `mods` shows the game but can't join it. The games list shows how many mods and banned units a room has.
 - The game id names a directory on disk (`runs/<game id>/`), so a listing or message (2.2) whose id is anything else is an error.
@@ -74,7 +75,7 @@ The games list shows friends' games first, then those of keys the player follows
 
 ### 2.4 Room and launch
 
-The host's room is a pure state machine (`lobby_core::room`): seats, joins, join requests (2.5), seat changes, kicks, start checks (at least two seats taken; not everyone on one team; every seated guest has sent a usable `addr`, and, in a room with mods, `mods_ready` for the current `mods_rev`; every guest that is asked is ready), and the `LaunchPlan` it produces for lobby-net (map, commander_death, and per btm slot: kind host/guest/ai, name, pubkey, the guest's `addr`, side, color, rgb, team; and the mods). On start the host drops open seats, numbers the rest from 0 and sends a last `room`; a guest's btm `--slot` is its seat's `slot` in that `room`. Start sequence:
+The host's room is a pure state machine (`lobby_core::room`): seats, joins, join requests (2.5), seat changes, kicks, start checks (at least two seats taken; not everyone on one team; every seated guest has sent a usable `addr`, and, in a room with mods, `mods_ready` for the current `mods_rev`; every guest that is asked is ready), and the `LaunchPlan` it produces for lobby-net (map, commander_death, and per btm slot: kind host/guest/ai, name, pubkey, the guest's `addr`, side, color, rgb, team, a computer's AI (7.15); and the mods). On start the host drops open seats, numbers the rest from 0 and sends a last `room`; a guest's btm `--slot` is its seat's `slot` in that `room`. Start sequence:
 
 1. Host lobby: punches from its port to every guest's `addr` (lobby-net), releases the port, starts btm as host (3), then sends `launch` to every guest. A guest picks its own `addr`, so the host punches only to public unicast addresses: not loopback, private, link-local, shared (100.64/10), documentation, benchmarking, multicast, reserved, broadcast or unspecified ones. In loopback mode (4) every address is punched to. It also punches to a guest's `lan` that passes the test in step 2, which opens the host's own firewall to it. The guest's lobby sends nothing to the host's address; its btm connects to the address in the invite.
 2. Guest lobby, on `launch`: decodes the host address from the invite code and refuses to start btm, with a notice and a `leave` to the host, unless it is a public unicast IPv4 address with a port that isn't 0 (the same test as the host's punch filter), or the lobby is in loopback mode. It refuses the same way when it hasn't sent `mods_ready` for the room's mods. Otherwise it releases its port and starts btm as guest (3).
@@ -159,7 +160,7 @@ btm only takes input. The lobby has done STUN, port mapping and the punch, and b
 ```
 btm-playtest --game DIR --host --port P --advertise IP --no-stun --secret - \
     --map NAME --players N --sides ARM,CORE,... --teams 1,2,... --colors 0,1,... \
-    [--player-colors RRGGBB,-,...] [--ai 2,3] \
+    [--player-colors RRGGBB,-,...] [--ai 2,3] [--computers -,-,1:hard,2:swarm] \
     --commander-death 0|1 --auto-start --name NAME --net-out DIR [mods]
 ```
 
@@ -168,6 +169,7 @@ btm-playtest --game DIR --host --port P --advertise IP --no-stun --secret - \
 - `--sides`, `--teams` (0 = no team, 1 to 4), `--colors` (0 to 9, all different): one value per slot, in slot order.
 - `--player-colors`: the `rgb` of each slot in slot order, or `-` for one without; left out when no seat has one. btm v0.3.1 and older end with an error on it, so when a room is made the lobby runs its btm with `--player-colors - --game . --headless`: without `--host` every btm refuses that, an older one with `unknown argument`. Until the answer is in, and when it can't be read, the room takes no `rgb`.
 - `--ai`: the slots of computer players. `--auto-start` begins the match when every seat that isn't a computer has a person.
+- `--computers`: for each slot in slot order, the AI that plays it (7.15) as `M:NAME`, or `-` for a person or btm's own AI. `M` is the place of the AI's mod in `--mod-set`, from 1. Left out when no seat has one, since a btm from before [ozgb/btm#515](https://github.com/ozgb/btm/issues/515) refuses the flag.
 - `[mods]`, in a room with mods and the same for host and guest: `--mod-set D1,D2,...` (mod digests in load order), one `--mod-setting N:NAME=VALUE` per setting (`N`: the mod's place in `--mod-set`, from 1), and `--mod-store DIR` (7.1).
 
 ### 3.2 Guest
@@ -433,7 +435,7 @@ Before signing, the lobby does all a player's lobby would. It fetches the manife
 - A guest sends `mods_ready` (2.2) when it is seated and the last file is in, and again for each `room` with a new `mods_rev` whose files it already has.
 - The start check (2.4) needs every seated guest to have sent `mods_ready` for the current `mods_rev`. As with `addr`, the start button stays off, saying whose mods it is waiting for. The host can't check the claim, but btm compares the mod-set digest itself and refuses a mismatch (spec 4.11).
 - Launch: the `[mods]` flags of 3.1.
-- A computer player's seat says "Computer (mod)" when a mod of the room changes how it plays, by its manifest: a handler of `AllowComputerPlay` or of a hook named `AI…` (btm's `specs/hooks.md`), a module that replaces `ai`, or a file `ai/default.txt`. A player who hasn't downloaded the mod yet sees "Computer".
+- A computer player's seat with btm's own AI says "Computer (mod)" when a mod of the room changes how every computer plays, by its manifest: a handler of `AllowComputerPlay` or of a hook named `AI…` (btm's `specs/hooks.md`), a module that replaces `ai`, or a file `ai/default.txt`. A player who hasn't downloaded the mod yet sees "Computer".
 
 ### 7.9 Banned units
 
@@ -580,7 +582,20 @@ A match mod can bring maps, as `data` parts at `maps/<name>.ota` and `.tnt`, and
 - A mod is a stranger's: its name and its maps' texts are cleaned and cut, pictures are at most 256 pixels a side, and one list keeps at most 128 MiB of them.
 - A guest who hasn't downloaded the mods yet sees the map's name and that it doesn't have it.
 
-### 7.15 Later
+### 7.15 AIs from mods
+
+A mod can offer AIs beside btm's own ([ozgb/btm#515](https://github.com/ozgb/btm/issues/515)): 1 to 16 in its manifest's `computers`, each with a `name` (1 to 32 of `a-z 0-9 _ -`, different in the mod) and a `title` (1 to 64 bytes from 0x20 to 0x7e). Such a mod has a handler of the hook `ComputerTurn`, and only such a mod has one; the lobby refuses a manifest that breaks this, as btm does. The host picks the AI of each computer player.
+
+- A computer's seat has a list with "Computer", btm's own, and every AI of the room's mods by its title. Only the host has it, until the start, and only when a mod of the room offers an AI and the room's btm has `computers` in the `keys` of `--mod-interfaces` (3.6). A new computer starts with btm's own.
+- The choice is the seat's `computer` (2.1). It names the mod by its digest, so another load order or other settings don't change it. When the mod leaves the room, the seat goes back to btm's own AI. When another version takes the mod's place, by the same author under the same mod id, the seat keeps its AI if that version has one of the same name.
+- A choice of AI doesn't ask the guests to ready up again (2.4), like other changes of the computers.
+- Everyone else sees the title on the seat, or the name until they have the mod, with "computer" beside it as a widget of its own, since a mod can title its AI like a player. The title loses its spaces at both ends, and one with nothing else gives way to the name. AIs of the room with the same title, in upper or lower case, and one titled like btm's own, have the mod and the name after it: `Hard (Raider: hard)`.
+- A btm that doesn't know `computers` refuses the mod itself, so the room can't start and says why, as for any mod its btm can't play (7.8). The seat isn't reset for that. Taking the mod out does it.
+- Launch: `--computers` of 3.1. The place of each mod is counted in the very list that `--mod-set` gets, with the banned units (7.9) last. A guest's btm gets the choice from the host's.
+
+Code: `btm_lobby::lobby::computers`.
+
+### 7.16 Later
 
 Counting the games played with a mod ([#43](https://github.com/ozgb/btm-lobby/issues/43)); a pack's name in the room; taking a loaded pack out again as one; a guest suggesting a pack or recent mods to the host; a README for packs; the player's private packs on all their computers (encrypted to their own key); sharing a pack by link without listing it; choosing another version of a mod already in a room; client mods (`--client-mod`, spec 4.16) and the host's `client_mod_policy`; sending a missing file between seated players over the room's connection; dependencies between mods; uploading to Blossom from the lobby; removing files no mod the player keeps uses.
 

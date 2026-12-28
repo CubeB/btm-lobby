@@ -22,6 +22,16 @@ my-mod/
 - Explain the mod in a README, in Markdown, and name it in `mod.json`: `"readme": "README.md"`. The path is relative to `mod.json`. The lobby publishes the whole text, up to 32 KiB, and players read it in the lobby. It has no digest, so you can correct it later without a new version (step 6). The lobby shows no images and no HTML, and opens only full `https://` or `http://` links. **btm 0.2.0 refuses a mod with this key**, as with `description`. To support 0.2.0, leave it out; the mod then has no README in the lobby.
 - List in `requires` the btm interfaces you use, such as `{"hooks": 1, "lua": 1}`. A btm without them then says what is missing.
 - A mod with shaders needs btm 0.5.0, and `"shaders": 1` in `requires`. They run only for players who turned on **GPU renderer** and **Mod shaders** in btm's settings, so say so in the description.
+- A mod can offer AIs for computer players. List them in `computers`, 1 to 16 of them, and handle the hook `ComputerTurn`; btm refuses a mod that has only one of the two. The host then picks one for each computer player in the room, so AIs of several mods can play in one match:
+
+  ```json
+  "computers": [
+    {"name": "easy", "title": "Raider (Easy)"},
+    {"name": "hard", "title": "Raider (Hard)"}
+  ]
+  ```
+
+  `title` is what players see: 1 to 64 plain ASCII characters, and short ones fit the list better. `name` is 1 to 32 of `a-z`, `0-9`, `_` and `-`. Keep an AI's `name` the same in every version: a room that updates your mod then keeps the AI the host chose. This needs a btm that knows `computers` ([ozgb/btm#515](https://github.com/ozgb/btm/issues/515)); earlier ones refuse the mod. A mod that takes over every computer player with `AllowComputerPlay` still works, but can't be picked for one of them.
 - Include only files you may share. Don't include the game's own files.
 
 ## 2. Keep git from changing your files
