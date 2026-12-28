@@ -154,7 +154,7 @@ impl Lobby {
         if self.page == Page::Games && self.outcome.is_none() && self.btm == BtmState::Idle {
             self.outcome = Some(Finished {
                 outcome: None,
-                text: "The lobby closed while you were in a match.".into(),
+                text: "You were dropped from a match, or the lobby closed during it.".into(),
                 code: None,
                 lockstep: None,
                 log: None,

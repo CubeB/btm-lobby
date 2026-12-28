@@ -703,6 +703,11 @@ fn stop_button(lobby: &Lobby) -> Element<'_, Msg> {
         .into()
 }
 
+/// No btm yet: the port of a player on its way back is being looked up.
+fn is_preparing_to_return(lobby: &Lobby) -> bool {
+    lobby.btm() == BtmState::Idle && matches!(lobby.session(), Session::Guest(g) if g.returning)
+}
+
 fn outcome_title(lobby: &Lobby) -> String {
     if lobby.outcome().is_some_and(|f| f.watched) {
         return "Watching".to_string();
@@ -852,7 +857,12 @@ fn header(lobby: &Lobby, width: f32) -> Element<'_, Msg> {
                 } else {
                     "Match"
                 };
-                return top(what.into(), vec![stop_button(lobby)], narrow);
+                let action = if is_preparing_to_return(lobby) {
+                    leave_button(lobby)
+                } else {
+                    stop_button(lobby)
+                };
+                return top(what.into(), vec![action], narrow);
             }
             Page::Outcome => {
                 let done = button("Back to games").on_press(Msg::CloseOutcome);
@@ -2203,7 +2213,7 @@ fn running(lobby: &Lobby, narrow: bool) -> Element<'_, Msg> {
     let (about, hint) = if lobby.is_watching() {
         (
             Some(small(lobby.room_title())),
-            "Leave the lobby open. It goes back to the games when you close btm.",
+            "Leave the lobby open. It says how watching ended when you close btm.",
         )
     } else if lobby.is_playing_alone() {
         (
@@ -2216,20 +2226,15 @@ fn running(lobby: &Lobby, narrow: bool) -> Element<'_, Msg> {
             "Leave the lobby open. It says how the match ended when you close the game.",
         )
     };
-    // no btm yet: the port of a player on its way back is being looked up
-    let preparing = lobby.btm() == BtmState::Idle
-        && matches!(lobby.session(), Session::Guest(g) if g.returning);
-    let state = if preparing {
+    let state = if is_preparing_to_return(lobby) {
         "Setting up the network…"
     } else {
         state
     };
-    let cancel = preparing.then(|| strip(leave_button(lobby), narrow));
     column![
         theme::light(column![heading(state, theme::NAME)].push(about), narrow),
         strip(small(hint), narrow).padding([GAP * 3.0, 0.0]),
     ]
-    .push(cancel)
     .into()
 }
 

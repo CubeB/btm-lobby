@@ -1169,6 +1169,22 @@ fn shots_of_coming_back_into_a_match() {
     let narrow = Size::new(360.0, 640.0);
     shot("rejoin-outcome-narrow", "Rust", narrow, &pair[1].0);
     pass(&mut pair, 1, Msg::CloseOutcome);
+    let host = pair[0].1;
+    let (game, content) = match pair[0].0.session() {
+        Session::Host(h) => {
+            let room = h.room.as_ref().expect("a room");
+            (room.game().to_string(), room.listing())
+        }
+        s => panic!("{s:?}"),
+    };
+    let listing = Listing {
+        game,
+        host,
+        created_at: NOW + 28,
+        expires_at: Some(NOW + 148),
+        content,
+    };
+    pass(&mut pair, 1, Msg::Listing(listing));
     shot("rejoin-games", "Lagoon", WIDE, &pair[1].0);
 }
 
