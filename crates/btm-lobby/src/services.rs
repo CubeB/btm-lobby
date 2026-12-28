@@ -781,12 +781,12 @@ impl Services {
                 };
                 mods(ModMsg::Published(result))
             }),
-            ModEffect::Withdraw(id) => Box::pin(async move {
+            ModEffect::Withdraw { id, last } => Box::pin(async move {
                 let result = match s.client() {
-                    Some(c) => c.withdraw_mod(&id).await.map_err(|e| e.to_string()),
+                    Some(c) => c.withdraw_mod(&id, last).await.map_err(|e| e.to_string()),
                     None => Err("not connected to a relay".into()),
                 };
-                mods(ModMsg::Withdrawn { id, result })
+                mods(ModMsg::Withdrawn(result))
             }),
             ModEffect::Support(program) => Box::pin(async move {
                 let p = program.clone();

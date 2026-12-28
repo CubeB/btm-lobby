@@ -687,7 +687,14 @@ async fn a_published_mod_is_listed_and_found_by_digest() {
     assert_eq!(found[0].author, me);
     assert_eq!(found[0].urls, [one.url]);
 
-    author.client.withdraw_mod("keys").await.unwrap();
+    // as from a computer whose clock is ahead
+    let last = Timestamp::now().as_secs() + 60;
+    let gone = author
+        .client
+        .withdraw_mod("keys", Some(last))
+        .await
+        .unwrap();
+    assert_eq!((latest(&gone), gone.created_at), (None, last + 1));
     let (listings, _) = other.client.mod_catalog(Some(&[me])).await.unwrap();
     assert_eq!(listings.len(), 1);
     assert_eq!(latest(&listings[0]), None, "it is taken down");

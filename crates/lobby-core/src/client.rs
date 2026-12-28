@@ -806,29 +806,39 @@ impl LobbyClient {
     /// Publishes a version of a mod, then the listing that points at it.
     pub async fn publish_mod(&self, draft: &ModDraft) -> Result<()> {
         let now = Timestamp::now();
-        let listing_at = self.after_listing(&draft.mod_id, now).await?;
+        let listing_at = self.after_listing(&draft.mod_id, now, None).await?;
         let (version, listing) = draft.to_events(&self.keys, now, listing_at)?;
         self.publish(&version).await?;
         self.publish(&listing).await
     }
 
     /// Takes a published mod of the player's down: the lists have it no more. Its versions stay on
-    /// the relays, for the rooms and mod packs that name them.
-    pub async fn withdraw_mod(&self, mod_id: &str) -> Result<()> {
-        let at = self.after_listing(mod_id, Timestamp::now()).await?;
+    /// the relays, for the rooms and mod packs that name them. `last` is the date of the newest
+    /// listing the player has seen. The answer is what takes the listing's place.
+    pub async fn withdraw_mod(&self, mod_id: &str, last: Option<u64>) -> Result<ModListing> {
+        let at = self.after_listing(mod_id, Timestamp::now(), last).await?;
         let gone = listing_withdrawal(mod_id, &self.keys, at)?;
-        self.publish(&gone).await
+        self.publish(&gone).await?;
+        ModListing::from_event(&gone).ok_or_else(|| Error::Protocol("bad mod id".into()))
     }
 
     /// When to date the next listing of a mod of the player's: relays keep the one with the later
-    /// `created_at`, as with the follow list.
-    async fn after_listing(&self, mod_id: &str, now: Timestamp) -> Result<Timestamp> {
+    /// `created_at`, as with the follow list. A relay may be too slow to say what it has, so `last`
+    /// counts too.
+    async fn after_listing(
+        &self,
+        mod_id: &str,
+        now: Timestamp,
+        last: Option<u64>,
+    ) -> Result<Timestamp> {
         let filter = Filter::new()
             .kind(mod_listing_kind())
             .author(self.public_key())
             .identifier(mod_id);
         let there = self.fetch_asked(filter).await?;
-        Ok(there.iter().map(|e| e.created_at + 1).fold(now, Ord::max))
+        let there = there.iter().map(|e| e.created_at);
+        let known = there.chain(last.map(Timestamp::from));
+        Ok(known.map(|at| at + 1).fold(now, Ord::max))
     }
 
     /// The version events with these ids.

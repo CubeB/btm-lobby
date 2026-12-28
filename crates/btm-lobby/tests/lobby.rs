@@ -167,7 +167,7 @@ fn kinds(fx: &[Effect]) -> Vec<&'static str> {
                 ModEffect::VoteComment { .. } => "mod-comment-vote",
                 ModEffect::RemoveComment { .. } => "mod-comment-remove",
                 ModEffect::Publish(_) => "mod-publish",
-                ModEffect::Withdraw(_) => "mod-withdraw",
+                ModEffect::Withdraw { .. } => "mod-withdraw",
                 ModEffect::Support(_) => "mod-support",
                 ModEffect::CheckSet(..) => "mod-check",
                 ModEffect::ReleaseMods(_) => "release-mods",
@@ -4155,34 +4155,41 @@ fn a_mod_is_taken_down_by_who_published_it() {
     l.update(open);
     assert_eq!(l.withdrawing(), None, "the page opens without the question");
 
-    let answer = |result| {
-        let id = "keys".to_string();
-        Msg::Mods(ModMsg::Withdrawn { id, result })
-    };
+    let answer = |result| Msg::Mods(ModMsg::Withdrawn(result));
+    l.update(Msg::Mods(ModMsg::AskUninstall(Some(keys.digest))));
+    l.update(ask());
+    assert!(l.uninstalling().is_none(), "one question at a time");
+    l.update(Msg::Mods(ModMsg::AskUninstall(Some(keys.digest))));
+    assert!(l.withdrawing().is_none());
     l.update(ask());
     let fx = l.update(Msg::Mods(ModMsg::Withdraw));
-    assert_eq!(kinds(&fx), ["mod-withdraw"]);
+    let [Effect::Mods(ModEffect::Withdraw { id, last })] = &fx[..] else {
+        panic!("{fx:?}")
+    };
+    assert_eq!((id.as_str(), *last), ("keys", Some(NOW)));
+    assert_eq!(l.taking_down(), Some("keys"));
+    assert!(l.import_refusal().is_some(), "it needs the connection");
     l.update(answer(Err("no relay".into())));
+    assert_eq!((l.taking_down(), l.import_refusal()), (None, None));
     assert_eq!(names(&l), ["Cobs", "Keys", "Theirs"], "it is still there");
     assert!(l.page_readme().is_some());
 
-    let fx = l.update(answer(Ok(())));
+    let gone = withdrawn(&listing, NOW + 1);
+    let fx = l.update(answer(Ok(gone.clone())));
     assert_eq!(names(&l), ["Cobs", "Theirs"], "before the relays answer");
     assert!(l.page_readme().is_none());
-    let gone = ModListing {
-        latest: None,
-        created_at: NOW + 1,
-        ..listing.clone()
-    };
     lists(&mut l, &fx, &gone);
     assert_eq!(names(&l), ["Cobs", "Theirs"], "its version is still known");
+    let fx = l.update(Msg::Mods(ModMsg::Refresh));
+    lists(&mut l, &fx, &listing);
+    assert_eq!(names(&l), ["Cobs", "Theirs"], "from a relay that is behind");
 
     // the copy that is here stays, and is not said to be there to install again
     l.update(Msg::Mods(ModMsg::Show(ModFilter::Installed)));
     assert_eq!(names(&l), ["Keys"]);
     assert_eq!(l.can_withdraw(&row(&l, "Keys")), None, "it is down already");
     l.update(Msg::Mods(ModMsg::AskUninstall(Some(keys.digest))));
-    assert_ne!(l.uninstalling().unwrap().1, Some(true));
+    assert_eq!(l.uninstalling().unwrap().1, Some(false));
     l.update(Msg::Mods(ModMsg::AskUninstall(None)));
 
     l.update(Msg::Mods(ModMsg::Show(ModFilter::All)));
@@ -4196,6 +4203,131 @@ fn a_mod_is_taken_down_by_who_published_it() {
     assert!(l.can_withdraw(&row(&l, "Keys")).is_some());
 }
 
+/// What takes the place of a listing when its mod is taken down.
+fn withdrawn(listing: &ModListing, at: u64) -> ModListing {
+    ModListing {
+        latest: None,
+        created_at: at,
+        name: String::new(),
+        readme: None,
+        ..listing.clone()
+    }
+}
+
+/// A mod's events under another id.
+fn under(id: &str, by: &Identity, m: &InstalledMod, at: u64) -> (ModListing, ModVersion) {
+    let (mut listing, mut version) = published(by, m, at);
+    (listing.mod_id, version.mod_id) = (id.into(), Some(id.into()));
+    (listing, version)
+}
+
+/// Answers a refresh of the mod list.
+fn mods_are(l: &mut Lobby, listings: Vec<ModListing>, versions: Vec<ModVersion>) {
+    l.update(Msg::Tab(Tab::Mods));
+    let fx = l.update(Msg::Mods(ModMsg::Refresh));
+    l.update(Msg::Mods(ModMsg::Catalog {
+        token: catalog_of(&fx),
+        result: Ok((listings, versions)),
+    }));
+}
+
+#[test]
+fn a_mod_whose_listing_was_lost_can_be_taken_down() {
+    let (mut l, me) = ready("Me");
+    let (mut listing, mut version) = published(&Identity::generate(), &a_mod("Keys", "1"), NOW);
+    (listing.author, version.author) = (me, me);
+    mods_are(&mut l, Vec::new(), vec![version]);
+    assert_eq!(l.mod_rows().len(), 1);
+    l.update(Msg::Mods(ModMsg::AskWithdraw(Some("keys".into()))));
+    let fx = l.update(Msg::Mods(ModMsg::Withdraw));
+    assert_eq!(kinds(&fx), ["mod-withdraw"]);
+    let gone = withdrawn(&listing, NOW);
+    l.update(Msg::Mods(ModMsg::Withdrawn(Ok(gone))));
+    assert!(l.mod_rows().is_empty());
+}
+
+#[test]
+fn files_published_under_two_ids_are_taken_down_under_one() {
+    let (mut l, me) = ready("Me");
+    let keys = a_mod("Keys", "1");
+    let ann = Identity::generate();
+    let mine = |id: &str, at| {
+        let (mut listing, mut version) = under(id, &ann, &keys, at);
+        (listing.author, version.author) = (me, me);
+        (listing, version)
+    };
+    let (right, wrong) = (mine("hat", NOW - 5), mine("hats", NOW));
+    let ids = |l: &Lobby| -> Vec<String> {
+        let rows = l.mod_rows().into_iter();
+        let mut ids: Vec<String> = rows.map(|r| r.key.unwrap().id).collect();
+        ids.sort();
+        ids
+    };
+    let versions = vec![right.1.clone(), wrong.1.clone()];
+    let listings = vec![right.0.clone(), wrong.0.clone()];
+    mods_are(&mut l, listings, versions.clone());
+    assert_eq!(ids(&l), ["hat", "hats"], "each can be reached");
+
+    let look_up_keys = |l: &mut Lobby| {
+        l.update(Msg::Mods(ModMsg::OpenPublish));
+        let token = look_up(l, LINK);
+        l.update(link_read(token, linked("Keys")));
+        let own = l.publish_updates().unwrap();
+        (own.id, own.is_withdrawn)
+    };
+    assert_eq!(look_up_keys(&mut l), ("hats".into(), false), "the newest");
+    let gone = withdrawn(&wrong.0, NOW + 1);
+    let listings = vec![right.0.clone(), gone.clone()];
+    mods_are(&mut l, listings, versions.clone());
+    assert_eq!(ids(&l), ["hat"]);
+    assert_eq!(look_up_keys(&mut l), ("hat".into(), false));
+    let both = vec![withdrawn(&right.0, NOW + 1), gone];
+    mods_are(&mut l, both, versions);
+    assert_eq!(look_up_keys(&mut l), ("hats".into(), true), "listed again");
+
+    // of another's there is one row, as before
+    let (mut l, _) = ready("Me");
+    l.update(Msg::Follows(Ok(vec![ann.public_key()])));
+    let (one, two) = (
+        under("hat", &ann, &keys, NOW),
+        under("hats", &ann, &keys, NOW),
+    );
+    mods_are(&mut l, vec![one.0, two.0], vec![one.1, two.1]);
+    assert_eq!(l.mod_rows().len(), 1);
+}
+
+#[test]
+fn an_update_is_found_beside_an_id_that_was_taken_down() {
+    let (mut l, _) = ready("Me");
+    let ann = Identity::generate();
+    l.update(Msg::Follows(Ok(vec![ann.public_key()])));
+    let (old, new) = (a_mod("Keys", "1"), a_mod("Keys", "2"));
+    l.update(scanned(&[&old]));
+    let (_, first) = under("hat", &ann, &old, NOW - 9);
+    let (wrong, twin) = under("hats", &ann, &old, NOW - 8);
+    let (listing, second) = under("hat", &ann, &new, NOW - 5);
+    let listings = vec![listing, withdrawn(&wrong, NOW - 7)];
+    mods_are(&mut l, listings, vec![first, twin, second]);
+    assert_eq!(l.mod_updates().len(), 1);
+}
+
+#[test]
+fn versions_of_a_mod_that_was_taken_down_are_uninstalled_offline() {
+    let (mut l, _) = ready("Me");
+    let ann = Identity::generate();
+    l.update(Msg::Follows(Ok(vec![ann.public_key()])));
+    let (old, new) = (a_mod("Keys", "1"), a_mod("Keys", "2"));
+    l.update(scanned(&[&old, &new]));
+    let (_, first) = published(&ann, &old, NOW - 9);
+    let (listing, second) = published(&ann, &new, NOW - 5);
+    mods_are(&mut l, vec![withdrawn(&listing, NOW)], vec![first, second]);
+    let fx = l.update(Msg::Mods(ModMsg::AskUninstall(Some(new.digest))));
+    assert!(fx.is_empty(), "the relays needn't say more");
+    assert_eq!(l.uninstall_count(), 2);
+    assert_eq!(l.uninstalling(), Some((new.digest, Some(false))));
+    assert!(l.can_uninstall());
+}
+
 #[test]
 fn a_mod_that_was_taken_down_is_no_update() {
     let (mut l, _) = ready("Me");
@@ -4205,11 +4337,7 @@ fn a_mod_that_was_taken_down_is_no_update() {
     l.update(scanned(&[&old]));
     let (_, first) = published(&ann, &old, NOW - 9);
     let (listing, second) = published(&ann, &new, NOW - 5);
-    let gone = ModListing {
-        latest: None,
-        created_at: NOW,
-        ..listing.clone()
-    };
+    let gone = withdrawn(&listing, NOW);
     for (listing, name) in [(listing, Some("Keys")), (gone, None)] {
         l.update(Msg::Tab(Tab::Mods));
         let fx = l.update(Msg::Mods(ModMsg::Refresh));

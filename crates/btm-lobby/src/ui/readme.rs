@@ -99,9 +99,12 @@ fn head(lobby: &Lobby, m: Option<&ModRow>, narrow: bool) -> Element<'static, Msg
     .push(repo)
     .spacing(4.0)
     .width(Fill);
-    let withdraw = lobby.can_withdraw(m).map(|id| {
+    let withdraw = lobby.can_withdraw(m).map(|id| -> Element<'static, Msg> {
+        if lobby.taking_down() == Some(id.as_str()) {
+            return small("Taking it down…").into();
+        }
         let ask = ModMsg::AskWithdraw(Some(id));
-        quiet("Take down").on_press(super::act(ask))
+        quiet("Take down").on_press(super::act(ask)).into()
     });
     let actions = row![mod_actions(lobby, m)]
         .push(withdraw)
@@ -122,7 +125,7 @@ fn asked_to_withdraw(lobby: &Lobby, m: &ModRow, narrow: bool) -> Option<Element<
     let id = lobby.can_withdraw(m)?;
     (lobby.withdrawing()? == id).then(|| {
         let says = format!(
-            "Take down {}? No player's list of mods will have it. Those who have it keep it, and games can still use it.",
+            "Take down {} (id {id})? No player's list of mods will have it. Those who have it keep it, and games can still use it.",
             m.label.name
         );
         let answers = row![

@@ -154,8 +154,12 @@ pub enum ModEffect {
     Uninstall(Vec<Digest>),
     /// Answered by `ModMsg::Published`.
     Publish(Box<ModDraft>),
-    /// Takes the player's mod of this id down; answered by `ModMsg::Withdrawn`.
-    Withdraw(String),
+    /// Takes the player's mod of this id down, whose newest known listing is of `last`; answered
+    /// by `ModMsg::Withdrawn`.
+    Withdraw {
+        id: String,
+        last: Option<u64>,
+    },
     /// Asks a btm which mods it plays; answered by `ModMsg::Support`.
     Support(PathBuf),
     /// Has a btm check a room's mods; answered by `ModMsg::SetChecked`.
@@ -286,10 +290,8 @@ pub enum ModMsg {
         result: Result<Box<ModDraft>, String>,
     },
     Published(Result<(), String>),
-    Withdrawn {
-        id: String,
-        result: Result<(), String>,
-    },
+    /// What took the place of the mod's listing.
+    Withdrawn(Result<ModListing, String>),
     Support {
         program: PathBuf,
         /// `None` when it plays no mods.
@@ -510,6 +512,8 @@ pub struct OwnMod {
     pub title: String,
     pub description: String,
     pub topics: Vec<Topic>,
+    /// The player took it down.
+    pub is_withdrawn: bool,
 }
 
 /// A mod id made of a name, empty when nothing of the name can be in one.
@@ -610,6 +614,8 @@ pub(super) struct Mods {
     uninstalling: Option<Digest>,
     /// The id of the published mod the player is asked about before it is taken down.
     pub(super) withdrawing: Option<String>,
+    /// The id of the published mod that is being taken down.
+    taking_down: Option<String>,
     pub(super) listings: Vec<ModListing>,
     pub(super) listed: Vec<ModVersion>,
     /// The relays have been asked for the player's own mods, and answered.
@@ -843,19 +849,15 @@ impl Lobby {
     /// downloaded again: `None` until the relays have said, for every copy that would go.
     pub fn uninstalling(&self) -> Option<(Digest, Option<bool>)> {
         let d = self.mods.uninstalling?;
-        let mut versions = self.known_versions();
-        let known = versions.any(|v| {
-            let key = v.mod_id.clone().map(|id| ModKey {
-                author: v.author,
-                id,
-            });
-            v.digest == d && !key.is_some_and(|k| self.is_withdrawn(&k))
-        });
+        let same = || self.known_versions().filter(|v| v.digest == d);
+        // the lists have none that was taken down
+        let again = same().any(|v| !self.is_of_withdrawn(v));
         let asked = || {
             let mut all = self.to_uninstall(&d).into_iter().chain([d]);
             all.all(|d| self.mods.found.contains_key(&d))
         };
-        Some((d, (known || asked()).then_some(known)))
+        let known = same().next().is_some() || asked();
+        Some((d, known.then_some(again)))
     }
 
     /// How many installed versions go when this mod is uninstalled.
@@ -878,6 +880,7 @@ impl Lobby {
 
     fn ask_uninstall(&mut self, d: Option<Digest>) -> Vec<Effect> {
         self.mods.uninstalling = d;
+        self.mods.withdrawing = None;
         let online = matches!(self.connection, super::Connection::Online(_));
         match self.uninstalling() {
             Some((d, None)) if online => {
@@ -911,13 +914,23 @@ impl Lobby {
         vec![Effect::Mods(ModEffect::Uninstall(all))]
     }
 
-    /// Whether the author of a mod took it down, as far as the lobby has heard.
-    fn is_withdrawn(&self, key: &ModKey) -> bool {
+    /// The newest listing the lobby has heard of for a mod.
+    fn newest_listing(&self, author: &PublicKey, id: &str) -> Option<&ModListing> {
         let known = self.mods.listings.iter().chain(&self.updates.listings);
-        let newest = known
-            .filter(|l| ModKey::from(*l) == *key)
-            .max_by_key(|l| (l.created_at, l.latest.is_none()));
+        known
+            .filter(|l| l.author == *author && l.mod_id == id)
+            .max_by_key(|l| (l.created_at, l.latest.is_none()))
+    }
+
+    /// Whether the author of a mod took it down, as far as the lobby has heard.
+    fn is_withdrawn(&self, author: &PublicKey, id: &str) -> bool {
+        let newest = self.newest_listing(author, id);
         newest.is_some_and(|l| l.latest.is_none())
+    }
+
+    pub(super) fn is_of_withdrawn(&self, v: &ModVersion) -> bool {
+        let id = v.mod_id.as_deref();
+        id.is_some_and(|id| self.is_withdrawn(&v.author, id))
     }
 
     /// The id of a mod that the player can take down: one they published themselves. Not while
@@ -927,12 +940,17 @@ impl Lobby {
         if self.can_edit_mods() {
             return None;
         }
-        (!self.is_withdrawn(key)).then(|| key.id.clone())
+        (!self.is_withdrawn(&key.author, &key.id)).then(|| key.id.clone())
     }
 
     /// The id of the player's mod they are asked about before it is taken down.
     pub fn withdrawing(&self) -> Option<&str> {
         self.mods.withdrawing.as_deref()
+    }
+
+    /// The id of the player's mod that is being taken down.
+    pub fn taking_down(&self) -> Option<&str> {
+        self.mods.taking_down.as_deref()
     }
 
     fn withdraw_mod(&mut self) -> Vec<Effect> {
@@ -943,31 +961,27 @@ impl Lobby {
         if self.is_publishing_mod() {
             return self.fail("Wait until the lobby has finished with the other mod.");
         }
-        vec![Effect::Mods(ModEffect::Withdraw(id))]
+        let listing = self.newest_listing(&self.me, &id);
+        let last = listing.map(|l| l.created_at);
+        self.mods.taking_down = Some(id.clone());
+        vec![Effect::Mods(ModEffect::Withdraw { id, last })]
     }
 
     /// The player's mod was taken down: no list has it, whether or not the relays answer again.
-    fn withdrawn(&mut self, id: &str) {
-        let me = self.me;
-        let theirs = |l: &&mut ModListing| l.author == me && l.mod_id == id;
-        for l in self.mods.listings.iter_mut().filter(theirs) {
-            l.latest = None;
-        }
-        for l in self.updates.listings.iter_mut().filter(theirs) {
-            l.latest = None;
-        }
+    fn withdrawn(&mut self, gone: ModListing) {
+        let add = |listings: &mut Vec<ModListing>| {
+            let before = std::mem::take(listings);
+            *listings = ModListing::newest(before.into_iter().chain([gone.clone()]));
+        };
+        add(&mut self.mods.listings);
+        add(&mut self.updates.listings);
         for p in &mut self.trail.profiles {
             if let Loaded::Ready((listings, _)) = &mut p.mods {
-                for l in listings.iter_mut().filter(theirs) {
-                    l.latest = None;
-                }
+                add(listings);
             }
         }
         self.settle_updates();
-        self.close_page_of(&ModKey {
-            author: me,
-            id: id.to_string(),
-        });
+        self.close_page_of(&ModKey::from(&gone));
     }
 
     /// Why the store can't be read.
@@ -988,10 +1002,10 @@ impl Lobby {
         p.is_some_and(|p| p.stage == PromptStage::Fetching)
     }
 
-    /// Whether a mod is being read, checked or published.
+    /// Whether a mod is being read, checked, published or taken down.
     pub(super) fn is_publishing_mod(&self) -> bool {
         let f = self.mods.publish.as_ref();
-        f.is_some_and(|f| f.stage != PublishStage::Editing)
+        self.mods.taking_down.is_some() || f.is_some_and(|f| f.stage != PublishStage::Editing)
     }
 
     /// The download prompt, on the pages it opens over.
@@ -1048,29 +1062,39 @@ impl Lobby {
         self.mods.own_known
     }
 
-    /// The player's mod whose id and name `which` takes, as its newest version has it.
+    /// The player's mod whose id and name `which` takes, as its newest version has it. One that
+    /// they took down only when there is no other.
     fn own_mod(&self, which: impl Fn(&str, &str) -> bool) -> Option<OwnMod> {
         let versions = self.mods.listed.iter().filter(|v| v.author == self.me);
         let version = versions
             .filter_map(|v| Some((v, v.mod_id.as_deref()?)))
             .filter(|(v, id)| which(id, &v.name))
-            .max_by_key(|(v, _)| (v.created_at, v.id))
-            .map(|(v, id)| OwnMod {
+            .map(|(v, id)| (!self.is_of_withdrawn(v), v, id))
+            .max_by_key(|(is_listed, v, _)| (*is_listed, v.created_at, v.id))
+            .map(|(is_listed, v, id)| OwnMod {
                 id: id.to_string(),
                 title: format!("{} {}", v.shown_name(), v.shown_version()),
                 description: v.description.clone(),
                 topics: v.topics.clone(),
+                is_withdrawn: !is_listed,
             });
         // the relays may have lost the versions
-        version.or_else(|| {
+        let listed = || {
             let mut own = self.mods.listings.iter().filter(|l| l.author == self.me);
-            own.find(|l| which(&l.mod_id, &l.name)).map(|l| OwnMod {
+            let l = own.find(|l| l.latest.is_some() && which(&l.mod_id, &l.name))?;
+            Some(OwnMod {
                 id: l.mod_id.clone(),
                 title: l.shown_name(),
                 description: String::new(),
                 topics: Vec::new(),
+                is_withdrawn: false,
             })
-        })
+        };
+        match version {
+            Some(v) if v.is_withdrawn => listed().or(Some(v)),
+            Some(v) => Some(v),
+            None => listed(),
+        }
     }
 
     /// Whether the player vouches for a key's mods: a key it follows, or its own.
@@ -1247,9 +1271,17 @@ impl Lobby {
             })
             .map(|v| (v, None));
         let mut seen = HashSet::new();
+        // the player's own have a row for each id: files published under two can be taken down
+        // under one of them
+        let mut own = HashSet::new();
         let mut rows: Vec<ModRow> = latest
             .chain(unlisted)
-            .filter(|(v, _)| shown(&v.author) && seen.insert((v.author, v.digest)))
+            .filter(|(v, _)| shown(&v.author))
+            .filter(|&(v, _)| {
+                let id = v.mod_id.as_deref().filter(|_| v.author == self.me);
+                let is_new_id = id.is_some_and(|id| own.insert(id));
+                seen.insert((v.author, v.digest)) || is_new_id
+            })
             .map(|(v, readme)| ModRow {
                 key: v.mod_id.clone().map(|id| ModKey {
                     author: v.author,
@@ -2263,6 +2295,9 @@ impl Lobby {
         if form.stage != PublishStage::Editing {
             return Vec::new();
         }
+        if self.mods.taking_down.is_some() {
+            return self.fail("Wait until the lobby has taken the other mod down.");
+        }
         if !matches!(self.connection, super::Connection::Online(_)) {
             return self.fail("Publishing needs a relay connection.");
         }
@@ -2470,15 +2505,21 @@ impl Lobby {
 
             ModMsg::AskUninstall(d) => return self.ask_uninstall(d),
             ModMsg::Uninstall => return self.uninstall(),
-            ModMsg::AskWithdraw(id) => self.mods.withdrawing = id,
-            ModMsg::Withdraw => return self.withdraw_mod(),
-            ModMsg::Withdrawn { id, result: Ok(()) } => {
-                self.withdrawn(&id);
-                self.notice = Some("The mod is taken down.".into());
-                return self.refresh_mods();
+            ModMsg::AskWithdraw(id) => {
+                self.mods.withdrawing = id;
+                self.mods.uninstalling = None;
             }
-            ModMsg::Withdrawn { result: Err(e), .. } => {
-                return self.fail(&format!("Could not take the mod down: {e}"));
+            ModMsg::Withdraw => return self.withdraw_mod(),
+            ModMsg::Withdrawn(result) => {
+                self.mods.taking_down = None;
+                match result {
+                    Ok(gone) => {
+                        self.withdrawn(gone);
+                        self.notice = Some("The mod is taken down.".into());
+                        return self.refresh_mods();
+                    }
+                    Err(e) => return self.fail(&format!("Could not take the mod down: {e}")),
+                }
             }
             ModMsg::Uninstalled(result) => {
                 if let Err(e) = result {
@@ -2539,7 +2580,11 @@ impl Lobby {
                 self.mods.fetching = None;
                 match result {
                     Ok((listings, versions)) => {
-                        self.mods.listings = listings;
+                        // a relay that is behind doesn't bring back what the player took down
+                        let me = self.me;
+                        let gone = std::mem::take(&mut self.mods.listings).into_iter();
+                        let gone = gone.filter(|l| l.author == me && l.latest.is_none());
+                        self.mods.listings = ModListing::newest(listings.into_iter().chain(gone));
                         self.mods.listed = versions;
                         self.mods.own_known = true;
                         self.learn_listed();
