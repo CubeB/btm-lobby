@@ -32,8 +32,17 @@ impl Side {
     }
 }
 
+/// An AI that one of the match's mods offers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Computer {
+    /// The digest of the mod, as in its [`ModArg`].
+    pub digest: String,
+    /// 1 to 32 of `a-z 0-9 _ -`.
+    pub name: String,
+}
+
 /// One slot of the match. Slot 0 is the host.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Seat {
     pub side: Side,
     /// 0 is no team, 1 to 4 a team.
@@ -45,6 +54,9 @@ pub struct Seat {
     pub rgb: Option<[u8; 3]>,
     /// A computer player.
     pub ai: bool,
+    /// The AI that plays it, when that isn't btm's own; only for a btm that plays mods with
+    /// `computers`.
+    pub computer: Option<Computer>,
 }
 
 /// The mods of a match (docs/DESIGN.md 7.8); with none, btm gets no mod flags.
@@ -182,6 +194,26 @@ fn check_seats(seats: &[Seat]) -> Result<(), Error> {
     Ok(())
 }
 
+/// `M:NAME` for `--computers`: the place of the AI's mod in `--mod-set`, from 1, and its name.
+fn computer_arg(slot: usize, seat: &Seat, mods: &ModSet) -> Result<String, Error> {
+    let Some(c) = &seat.computer else {
+        return Ok("-".into());
+    };
+    if !seat.ai {
+        return Err(bad(format!("slot {slot}: an AI for a person's seat")));
+    }
+    let is_name = (1..=32).contains(&c.name.len())
+        && c.name
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'));
+    if !is_name {
+        return Err(bad(format!("slot {slot}: not the name of an AI")));
+    }
+    let at = mods.mods.iter().position(|m| m.digest == c.digest);
+    let at = at.ok_or_else(|| bad(format!("slot {slot}: the match lacks the AI's mod")))?;
+    Ok(format!("{}:{}", at + 1, c.name))
+}
+
 fn list(seats: &[Seat], f: impl Fn(&Seat) -> String) -> OsString {
     seats.iter().map(f).collect::<Vec<_>>().join(",").into()
 }
@@ -232,6 +264,14 @@ impl HostLaunch {
         if !ai.is_empty() {
             a.push("--ai".into());
             a.push(ai.join(",").into());
+        }
+        // a btm from before the flag refuses it
+        if self.seats.iter().any(|s| s.computer.is_some()) {
+            let seats = self.seats.iter().enumerate();
+            let list: Result<Vec<String>, Error> =
+                seats.map(|(i, s)| computer_arg(i, s, &self.mods)).collect();
+            a.push("--computers".into());
+            a.push(list?.join(",").into());
         }
         a.extend([
             "--commander-death".into(),
@@ -559,6 +599,7 @@ mod tests {
             color,
             rgb: None,
             ai,
+            computer: None,
         }
     }
 
@@ -658,6 +699,55 @@ mod tests {
                 "-,D4FF1E,-,00000A"
             ]
         );
+    }
+
+    #[test]
+    fn the_ais_of_mods_are_given_for_every_seat_once_one_has_one() {
+        let arg = |c: &str| ModArg {
+            digest: c.repeat(64),
+            settings: Vec::new(),
+            client_settings: Vec::new(),
+        };
+        let of = |c: &str, name: &str| {
+            Some(Computer {
+                digest: c.repeat(64),
+                name: name.into(),
+            })
+        };
+        let mut h = host();
+        // the last one stands for a list of banned units
+        h.mods = ModSet {
+            store: "/s".into(),
+            mods: vec![arg("a"), arg("b"), arg("c"), arg("d")],
+        };
+        let plain = strs(h.args().unwrap());
+        assert!(!plain.contains(&"--computers".to_string()));
+        h.seats[2].computer = of("c", "hard");
+        let all = strs(h.args().unwrap());
+        let at = all.iter().position(|w| w == "--computers").unwrap();
+        assert_eq!(
+            all[at - 2..at + 2],
+            ["--ai", "2,3", "--computers", "-,-,3:hard,-"]
+        );
+        assert_eq!([&all[..at], &all[at + 2..]].concat(), plain);
+        h.seats[3].computer = of("a", "a-1_b");
+        assert_eq!(strs(h.args().unwrap())[at + 1], "-,-,3:hard,1:a-1_b");
+        h.mods.mods.swap(0, 2);
+        assert_eq!(strs(h.args().unwrap())[at + 1], "-,-,1:hard,3:a-1_b");
+
+        for bad in [
+            of("e", "hard"),
+            of("a", ""),
+            of("a", "x,1:y"),
+            of("a", "Hard"),
+            of("a", &"a".repeat(33)),
+        ] {
+            h.seats[3].computer = bad.clone();
+            assert!(h.args().is_err(), "{bad:?}");
+        }
+        h.seats[3].computer = None;
+        h.seats[1].computer = of("a", "hard");
+        assert!(h.args().is_err(), "a person's seat");
     }
 
     #[test]

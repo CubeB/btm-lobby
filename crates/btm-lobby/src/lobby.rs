@@ -4026,6 +4026,10 @@ fn host_launch(
                 color: p.color,
                 rgb: p.rgb.map(|c| c.0),
                 ai: p.kind == PlayerKind::Ai,
+                computer: p.computer.as_ref().map(|c| lobby_net::Computer {
+                    digest: c.digest.to_string(),
+                    name: c.name.clone(),
+                }),
             })
             .collect(),
         commander_death: plan.commander_death,

@@ -7,10 +7,11 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 
 use nostr::prelude::PublicKey;
 
-use crate::mods::{RoomMod, check_room_mods};
+use crate::mods::{Digest, RoomMod, check_room_mods, is_computer_name};
 use crate::protocol::{
     Body, CHAT_MAX, ListingContent, ListingState, MAP_MAX, MAX_COLOR, MAX_SEATS, MAX_TEAM,
-    MIN_SEATS, Message, RefuseReason, Rgb, Seat, SeatKind, SeatReady, Side, TITLE_MAX,
+    MIN_SEATS, Message, RefuseReason, Rgb, Seat, SeatComputer, SeatKind, SeatReady, Side,
+    TITLE_MAX,
 };
 use crate::settings::clean_name;
 use crate::text::clean_text;
@@ -65,6 +66,8 @@ pub enum RoomError {
     SeatNotOpen,
     #[error("the seat isn't a computer's")]
     NotComputer,
+    #[error("the room has no such AI")]
+    NoSuchAi,
     #[error("colour must be 0 to {MAX_COLOR}")]
     BadColor,
     #[error("another seat has that colour")]
@@ -193,6 +196,8 @@ pub struct PlanSlot {
     pub rgb: Option<Rgb>,
     /// 0 = no team, 1 to 4.
     pub team: u8,
+    /// The AI of one of the plan's mods that plays a computer's slot, in place of btm's own.
+    pub computer: Option<SeatComputer>,
 }
 
 /// Everything the host's btm needs about the match, slot 0 being the host.
@@ -515,14 +520,36 @@ impl Room {
     }
 
     /// Replaces the mods, their order and their settings. Every guest must then say again that
-    /// it has them, and that it is ready.
+    /// it has them, and that it is ready. A seat whose AI came from a mod that has left goes back
+    /// to btm's own.
     pub fn set_mods(&mut self, mods: Vec<RoomMod>) -> Result<Vec<Outgoing>, RoomError> {
+        self.replace_mods(mods, |_| None)
+    }
+
+    /// `set_mods`, where `newer` names the mod that has taken the place of an AI's and has one of
+    /// the same name.
+    pub fn replace_mods(
+        &mut self,
+        mods: Vec<RoomMod>,
+        newer: impl Fn(&SeatComputer) -> Option<Digest>,
+    ) -> Result<Vec<Outgoing>, RoomError> {
         self.require_open()?;
         check_room_mods(&mods).map_err(|_| RoomError::BadMods)?;
         if mods == self.mods {
             return Ok(Vec::new());
         }
         self.mods = mods;
+        for i in 0..self.seats.len() {
+            let Some(c) = self.seats[i].computer.take() else {
+                continue;
+            };
+            let kept = if self.has_mod(&c.digest) {
+                Some(c.digest)
+            } else {
+                newer(&c).filter(|d| self.has_mod(d))
+            };
+            self.seats[i].computer = kept.map(|digest| SeatComputer { digest, ..c });
+        }
         self.mods_rev += 1;
         self.ask_ready_again();
         Ok(self.room_to_all())
@@ -587,6 +614,31 @@ impl Room {
         }
         self.clear_seat(i);
         Ok(self.room_to_all())
+    }
+
+    /// Has an AI of one of the room's mods play a computer's seat, or btm's own with `None`. The
+    /// room can't tell which AIs a mod has.
+    pub fn set_computer(
+        &mut self,
+        slot: u8,
+        computer: Option<SeatComputer>,
+    ) -> Result<Vec<Outgoing>, RoomError> {
+        self.require_open()?;
+        let i = self.index(slot)?;
+        if self.seats[i].kind != SeatKind::Ai {
+            return Err(RoomError::NotComputer);
+        }
+        if let Some(c) = &computer
+            && !(is_computer_name(&c.name) && self.has_mod(&c.digest))
+        {
+            return Err(RoomError::NoSuchAi);
+        }
+        self.seats[i].computer = computer;
+        Ok(self.room_to_all())
+    }
+
+    fn has_mod(&self, digest: &Digest) -> bool {
+        self.mods.iter().any(|m| m.digest == *digest)
     }
 
     /// The host changes its own seat, a computer's, or an open one; guests change their own.
@@ -784,6 +836,7 @@ impl Room {
                     color: s.color,
                     rgb: s.rgb,
                     team: s.team,
+                    computer: s.computer.clone(),
                 }
             })
             .collect();
@@ -1175,6 +1228,7 @@ impl Room {
         seat.name = None;
         seat.pubkey = None;
         seat.rgb = None;
+        seat.computer = None;
         seat.ready = None;
     }
 
@@ -1270,6 +1324,7 @@ fn open_seat(slot: usize) -> Seat {
         color: slot as u8,
         rgb: None,
         team: 0,
+        computer: None,
         ready: None,
     }
 }

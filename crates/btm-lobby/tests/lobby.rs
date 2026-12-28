@@ -1694,6 +1694,7 @@ fn friends_following_and_followers() {
         color: 0,
         rgb: None,
         team: 0,
+        computer: None,
         ready: None,
     }];
     assert_eq!(l.host_label(&posing), short_npub(&stranger));
@@ -3052,6 +3053,7 @@ fn a_listing_whose_build_cannot_be_read_cannot_be_joined() {
                     color: 0,
                     rgb: None,
                     team: 0,
+                    computer: None,
                     ready: None,
                 },
                 lobby_core::protocol::Seat {
@@ -3063,6 +3065,7 @@ fn a_listing_whose_build_cannot_be_read_cannot_be_joined() {
                     color: 1,
                     rgb: None,
                     team: 0,
+                    computer: None,
                     ready: None,
                 },
             ],

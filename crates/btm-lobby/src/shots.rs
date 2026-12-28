@@ -267,6 +267,7 @@ fn game(n: u64, host: PublicKey, title: &str, map: &str, seats: [usize; 2], btm:
         color: i as u8,
         rgb: None,
         team: 0,
+        computer: None,
         ready: None,
     });
     Msg::Listing(Listing {
