@@ -5,7 +5,7 @@ use std::fmt;
 use std::ops::Range;
 
 use iced::widget::markdown::Content;
-use lobby_core::marks::Subject;
+use lobby_core::marks::{ModKey, Subject};
 use lobby_core::mods::ModVersion;
 use lobby_core::text::clean_lines;
 use pulldown_cmark::{Event, Options, Parser, Tag};
@@ -218,6 +218,19 @@ impl Lobby {
         }
     }
 
+    /// Closes the page of this mod.
+    pub(super) fn close_page_of(&mut self, key: &ModKey) {
+        let of = |r: &Readme| {
+            r.row
+                .as_ref()
+                .is_some_and(|row| row.key.as_ref() == Some(key))
+        };
+        self.mods.readme.take_if(|r| of(r));
+        for p in &mut self.trail.profiles {
+            p.readme.take_if(|r| of(r));
+        }
+    }
+
     /// Where the page on the screen keeps its README.
     fn readme_place(&mut self) -> Option<&mut Option<Readme>> {
         match self.page {
@@ -252,6 +265,7 @@ impl Lobby {
         };
         if opened.is_some() {
             *place = opened;
+            self.mods.withdrawing = None;
             return of
                 .map(|of| self.ask_comments(of.into()))
                 .into_iter()

@@ -69,7 +69,7 @@ pub(super) struct Updates {
     told_who: HashSet<Digest>,
     /// The key that alone published a mod, when they last did.
     sole: HashMap<Digest, PublicKey>,
-    listings: Vec<ModListing>,
+    pub(super) listings: Vec<ModListing>,
     pub(super) versions: Vec<ModVersion>,
     found: Vec<ModUpdate>,
     /// The update each mod had at the last answer about it, so that the desktop is told only of
@@ -108,7 +108,11 @@ impl Lobby {
     /// may do.
     fn installed_as(&self, d: &Digest) -> Option<&ModVersion> {
         let same = self.known_versions().filter(|v| v.digest == *d);
-        let same: Vec<ModVersion> = same.cloned().collect();
+        let mut same: Vec<ModVersion> = same.cloned().collect();
+        // files that their author published under two ids, and took down under one of them
+        let listed = same.iter().filter(|v| !self.is_of_withdrawn(v));
+        let listed: HashSet<PublicKey> = listed.map(|v| v.author).collect();
+        same.retain(|v| !listed.contains(&v.author) || !self.is_of_withdrawn(v));
         let Credit::One(id) = credit(d, None, &same, &self.me, |pk| self.is_following(pk)) else {
             return None;
         };

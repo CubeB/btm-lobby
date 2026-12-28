@@ -34,6 +34,7 @@ use crate::store::InstalledMod;
 pub mod backup;
 pub mod bans;
 mod block;
+mod btm_news;
 pub mod comments;
 pub mod computers;
 pub mod dms;
@@ -194,6 +195,8 @@ pub enum Effect {
     CheckBtm(PathBuf),
     /// Asks GitHub for btm's releases; answered by `Msg::Releases`.
     FetchReleases,
+    /// The same without the player asking; answered by `Msg::LookedForBtm`.
+    LookForBtm,
     /// Lists the releases kept on disk; answered by `Msg::Builds`.
     ScanBuilds,
     /// Downloads and keeps a release; `Sub::Download(token)` carries its progress and end.
@@ -355,6 +358,10 @@ pub enum Msg {
     RefreshReleases,
     /// Asks GitHub for btm's newest release and keeps it.
     DownloadNewest,
+    /// Downloads and keeps this release.
+    DownloadBtm(String),
+    /// Whether to look for newer releases of btm without being asked.
+    LookForBtm(bool),
     RemoveBuild(String),
     /// The path of a local build, in the host form or the join prompt.
     LocalPath(String),
@@ -449,6 +456,7 @@ pub enum Msg {
     /// The keys of `btm_config::SHADER_SETTINGS` that are off.
     ShadersOff(Vec<&'static str>),
     Releases(Result<Arc<Vec<Release>>, String>),
+    LookedForBtm(Result<Arc<Vec<Release>>, String>),
     Builds(Vec<Installed>),
     DownloadProgress {
         token: u64,
@@ -971,6 +979,7 @@ pub struct Lobby {
     mods: Mods,
     packs: Packs,
     updates: updates::Updates,
+    btm_news: btm_news::BtmNews,
     marks: marks::Marks,
     /// The comments on the mods whose pages were opened.
     threads: HashMap<Subject, comments::Thread>,
@@ -1057,6 +1066,7 @@ impl Lobby {
             mods: Mods::default(),
             packs: Packs::default(),
             updates: updates::Updates::default(),
+            btm_news: btm_news::BtmNews::default(),
             marks: marks::Marks::default(),
             threads: HashMap::new(),
             trail: Trail::default(),
@@ -1413,6 +1423,11 @@ impl Lobby {
             ReleaseList::Ready(list) => list,
             _ => &[],
         };
+        self.options_among(listed)
+    }
+
+    /// The same when GitHub lists `listed`.
+    fn options_among(&self, listed: &[Release]) -> Vec<ReleaseOption> {
         let mut out: Vec<ReleaseOption> = self
             .installed
             .iter()
@@ -2105,6 +2120,20 @@ impl Lobby {
                 self.finding_newest = true;
                 return self.fetch_releases();
             }
+            Msg::DownloadBtm(id) => {
+                if self.download.is_some() {
+                    return self.fail("Another btm is downloading.");
+                }
+                // an older list may have it without its archive for this computer
+                if matches!(self.releases, ReleaseList::Ready(_)) {
+                    self.releases = ReleaseList::NotFetched;
+                }
+                return self.begin_download(id, AfterDownload::Keep);
+            }
+            Msg::LookForBtm(on) => {
+                self.settings.check_btm = on;
+                return vec![Effect::SaveSettings(self.settings.clone())];
+            }
             Msg::LocalPath(v) => {
                 self.local_path = v;
                 self.keep_local_btm();
@@ -2385,6 +2414,9 @@ impl Lobby {
             }
             Msg::ShadersOff(keys) => self.shaders_off = keys,
             Msg::Releases(result) => return self.releases_listed(result),
+            Msg::LookedForBtm(result) => {
+                return self.looked_for_btm(result).into_iter().collect();
+            }
             Msg::Builds(list) => {
                 self.installed = list;
                 if self.choose_default_btm() {
@@ -2451,6 +2483,7 @@ impl Lobby {
                 let mut fx = self.tick(now);
                 fx.extend(self.tick_mods());
                 fx.extend(self.tick_updates());
+                fx.extend(self.tick_btm_news());
                 return fx;
             }
             Msg::Discovered { token, result } => return self.discovered(token, result),
@@ -2890,13 +2923,18 @@ impl Lobby {
     }
 
     fn releases_listed(&mut self, result: Result<Arc<Vec<Release>>, String>) -> Vec<Effect> {
+        let mut news = None;
         self.releases = match result {
-            Ok(list) => ReleaseList::Ready(list),
+            Ok(list) => {
+                news = self.learn_btm(list.clone());
+                ReleaseList::Ready(list)
+            }
             Err(e) => ReleaseList::Failed(e),
         };
         self.choose_default_btm();
         self.retry_release_mods();
-        let mut fx: Vec<Effect> = self.ask_release_mods().into_iter().collect();
+        let mut fx: Vec<Effect> = news.into_iter().collect();
+        fx.extend(self.ask_release_mods());
         fx.extend(self.resume_download());
         if std::mem::take(&mut self.finding_newest) {
             fx.extend(self.download_newest());

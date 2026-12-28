@@ -34,6 +34,12 @@ impl Lobby {
         self.can_notify().then_some(Effect::Notify(says))
     }
 
+    /// Tells the player in another window that this release of btm came out.
+    pub(super) fn notify_btm(&self, id: &str) -> Option<Effect> {
+        let says = format!("btm {id} is out");
+        self.can_notify().then_some(Effect::Notify(says))
+    }
+
     /// Tells the player in another window what `who` did, unless they turned that off or are
     /// playing.
     pub(super) fn notify(&mut self, who: PublicKey, news: News) -> Option<Effect> {
