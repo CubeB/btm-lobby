@@ -84,6 +84,8 @@ pub struct Settings {
     pub blossom_servers: Vec<String>,
     /// An installed lobby asks GitHub for a newer one when it starts (DESIGN 8).
     pub check_updates: bool,
+    /// Look for newer releases of btm while the lobby runs (DESIGN 6).
+    pub check_btm: bool,
     /// The landscape and colours of the window, by name; one at random each start when empty.
     pub world: String,
     /// Says in public which mods the player downloads, for their counts (DESIGN 7.10).
@@ -159,6 +161,7 @@ impl Default for Settings {
             show_prereleases: false,
             blossom_servers: Vec::new(),
             check_updates: true,
+            check_btm: true,
             world: String::new(),
             count_downloads: true,
             notifications: true,
@@ -302,6 +305,7 @@ mod tests {
         s.local_btm = Some("/opt/btm/btm-playtest".into());
         s.show_prereleases = true;
         s.check_updates = false;
+        s.check_btm = false;
         s.world = "Frost".into();
         s.count_downloads = false;
         s.notifications = false;
@@ -325,7 +329,7 @@ mod tests {
         let s = Settings::load(dir.path()).unwrap();
         assert_eq!(s.name, "x");
         assert_eq!(s.relays, Settings::default().relays);
-        assert!(s.check_updates);
+        assert!(s.check_updates && s.check_btm);
     }
 
     #[test]
