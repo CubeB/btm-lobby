@@ -1440,6 +1440,29 @@ fn map_tile(m: &MapInfo, picked: bool) -> Element<'static, Msg> {
     themer(Some(light_theme()), lit).into()
 }
 
+/// Maps under one title, grouped by where they come from.
+fn map_section(title: String, maps: Vec<&MapInfo>, picked: Option<&str>) -> Element<'static, Msg> {
+    let mut sources: BTreeMap<&MapSource, Vec<&MapInfo>> = BTreeMap::new();
+    for m in maps {
+        sources.entry(&m.source).or_default().push(m);
+    }
+    let groups = sources.into_iter().map(|(source, maps)| {
+        let title = format!("{} ({})", source.label(), maps.len());
+        let tiles = maps
+            .into_iter()
+            .map(|m| map_tile(m, Some(m.name.as_str()) == picked));
+        let grid = row(tiles).spacing(GAP).wrap().vertical_spacing(GAP);
+        column![heading(title, theme::SECTION), grid]
+            .spacing(GAP)
+            .into()
+    });
+    column![heading(title, theme::TITLE)]
+        .extend(groups)
+        .spacing(GAP * 3.0)
+        .width(Fill)
+        .into()
+}
+
 fn map_picker<'a>(lobby: &'a Lobby, p: &'a MapPicker, narrow: bool) -> Element<'a, Msg> {
     let picked = p.picked.as_deref().and_then(|n| lobby.map_info(n));
     let picture = if narrow { ROW_PICTURE } else { BIG_PICTURE };
@@ -1488,22 +1511,19 @@ fn map_picker<'a>(lobby: &'a Lobby, p: &'a MapPicker, narrow: bool) -> Element<'
         col = col.push(strip(text("No map matches."), narrow).padding([PAD, 0.0]));
     }
     let picked_name = picked.map(|m| m.name.as_str());
-    let mut sources: BTreeMap<&MapSource, Vec<&MapInfo>> = BTreeMap::new();
-    for m in shown {
-        sources.entry(&m.source).or_default().push(m);
+    let seats = lobby.picker_seats();
+    let any = !shown.is_empty();
+    let (fitting, others): (Vec<_>, Vec<_>) = shown.into_iter().partition(|m| m.is_for(seats));
+    let mut sections = column![].spacing(GAP * 5.0).width(Fill);
+    if any {
+        let title = format!("Maps for {seats} players ({})", fitting.len());
+        sections = sections.push(map_section(title, fitting, picked_name));
     }
-    let groups = sources.into_iter().map(|(source, maps)| {
-        let title = format!("{} ({})", source.label(), maps.len());
-        let tiles = maps
-            .into_iter()
-            .map(|m| map_tile(m, Some(m.name.as_str()) == picked_name));
-        let grid = row(tiles).spacing(GAP).wrap().vertical_spacing(GAP);
-        column![heading(title, theme::SECTION), grid]
-            .spacing(GAP)
-            .into()
-    });
-    let groups = column(groups).spacing(GAP * 3.0).width(Fill);
-    col.push(scrollable(strip(groups, narrow).padding([PAD, 0.0])).height(Fill))
+    if !others.is_empty() {
+        let title = format!("Other maps ({})", others.len());
+        sections = sections.push(map_section(title, others, picked_name));
+    }
+    col.push(scrollable(strip(sections, narrow).padding([PAD, 0.0])).height(Fill))
         .height(Fill)
         .into()
 }

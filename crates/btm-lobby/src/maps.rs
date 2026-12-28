@@ -111,6 +111,32 @@ impl MapInfo {
                 .is_some_and(|t| t.to_lowercase().contains(&q))
     }
 
+    /// Whether `players` lists this many, alone or in a range such as "2-4".
+    pub fn is_for(&self, seats: usize) -> bool {
+        let mut rest = self.players.as_str();
+        let mut last: Option<usize> = None;
+        while let Some(at) = rest.find(|c: char| c.is_ascii_digit()) {
+            let (between, from) = rest.split_at(at);
+            let end = from
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(from.len());
+            let number = from[..end].parse().ok();
+            let between = between.trim();
+            let is_range = matches!(between, "-" | "–" | "—") || between.eq_ignore_ascii_case("to");
+            if number == Some(seats)
+                || is_range
+                    && last
+                        .zip(number)
+                        .is_some_and(|(low, high)| (low..=high).contains(&seats))
+            {
+                return true;
+            }
+            last = number;
+            rest = &from[end..];
+        }
+        false
+    }
+
     /// Why a room can't use this map, if it can't: the protocol cleans map names and cuts
     /// them to `MAP_MAX`, and btm would get a name it can't find.
     pub fn room_problem(&self) -> Option<&'static str> {
@@ -569,6 +595,28 @@ mod tests {
         assert!(m.picture.is_none());
         assert!(m.matches("LAVA"));
         assert!(!m.matches("desert"));
+    }
+
+    #[test]
+    fn a_map_is_for_the_player_counts_it_lists() {
+        let counts = |players: &str| {
+            let mut m = map_info("lava run", OTA, None, None).unwrap();
+            m.players = players.into();
+            (2..=10).filter(|&n| m.is_for(n)).collect::<Vec<_>>()
+        };
+        assert_eq!(counts("2, 4, 10"), [2, 4, 10]);
+        assert_eq!(counts("2,3"), [2, 3]);
+        assert_eq!(counts("10"), [10], "not 1 or 0");
+        for range in ["2-4", "2 - 4", "2–4", "2—4", "2 To 4 players"] {
+            assert_eq!(counts(range), [2, 3, 4], "{range}");
+        }
+        assert_eq!(counts("2-4, 8"), [2, 3, 4, 8]);
+        for list in ["2/4", "2;4.", "2 & 4players"] {
+            assert_eq!(counts(list), [2, 4], "{list}");
+        }
+        assert!(counts("99999999999999999999999").is_empty());
+        assert!(counts("").is_empty());
+        assert!(counts("any").is_empty());
     }
 
     #[test]
