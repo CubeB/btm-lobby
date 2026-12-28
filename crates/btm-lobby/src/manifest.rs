@@ -6,7 +6,7 @@ mod json;
 use std::collections::BTreeMap;
 
 use json::{Json, JsonError};
-use lobby_core::mods::{DESCRIPTION_MAX, Digest};
+use lobby_core::mods::{DESCRIPTION_MAX, Digest, is_computer_name};
 
 /// The hook points of the `hooks` group, version 1.3 (`specs/hooks.md`, sections 3.5 and 4.9): name, id, the range of the
 /// subject, and whether the subject has custom keys.
@@ -43,6 +43,10 @@ const MAX_SIDE: i64 = 4096;
 const MAX_LEVELS: i64 = 13;
 /// What the sides of the view are divided by in a size that goes by it.
 const PARTS: [&str; 7] = ["", "/2", "/4", "/8", "/16", "/32", "/64"];
+
+/// The AIs a mod may offer, and the hook that asks them for their turn.
+const MAX_COMPUTERS: usize = 16;
+const COMPUTER_TURN: &str = "ComputerTurn";
 
 /// A name folded for the data namespace (section 4.4): `\\` becomes `/` and ASCII letters upper case.
 pub(crate) fn fold(name: &[u8]) -> Vec<u8> {
@@ -135,6 +139,14 @@ pub struct Setting {
     pub kind: SettingKind,
 }
 
+/// An AI the mod offers for a computer player.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Computer {
+    pub name: String,
+    /// What players see; it can be all spaces.
+    pub title: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Manifest {
     pub name: String,
@@ -157,6 +169,7 @@ pub struct Manifest {
     pub settings: Vec<Setting>,
     /// The settings of scope `client`, which each player picks for itself.
     pub client_settings: Vec<Setting>,
+    pub computers: Vec<Computer>,
     pub sends: Vec<i32>,
     pub store: u32,
     pub lua_memory: Option<i64>,
@@ -491,6 +504,22 @@ fn check(v: &Json) -> Result<Manifest, String> {
             return Err(format!(
                 "key parts[{i}].when names {w:?}, which is not a bool setting of scope client"
             ));
+        }
+    }
+    if let Some(c) = o.get("computers") {
+        let list = o.arr_of("computers", c, MAX_COMPUTERS)?;
+        if list.is_empty() {
+            return Err("key computers is empty".to_string());
+        }
+        for (i, x) in list.iter().enumerate() {
+            let c = computer(&format!("computers[{i}]"), x)?;
+            if m.computers.iter().any(|e| e.name == c.name) {
+                return Err(format!(
+                    "key computers[{i}].name repeats the name {}",
+                    c.name
+                ));
+            }
+            m.computers.push(c);
         }
     }
     if let Some(s) = o.get("sends") {
@@ -829,6 +858,26 @@ fn handler(at: &str, v: &Json) -> Result<Handler, String> {
     })
 }
 
+fn computer(at: &str, v: &Json) -> Result<Computer, String> {
+    let o = Obj::new(at, v, &["name", "title"])?;
+    let name = o.str_of("name", o.need("name")?)?;
+    if !is_computer_name(name) {
+        return Err(format!(
+            "key {at}.name is not 1 to 32 of a to z, 0 to 9, _ and -"
+        ));
+    }
+    let title = o.str_of("title", o.need("title")?)?;
+    if !(1..=64).contains(&title.len()) || !title.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+        return Err(format!(
+            "key {at}.title is not 1 to 64 bytes from 0x20 to 0x7e"
+        ));
+    }
+    Ok(Computer {
+        name: name.to_string(),
+        title: title.to_string(),
+    })
+}
+
 /// A setting, and whether its scope is `client`.
 fn setting(at: &str, v: &Json) -> Result<(Setting, bool), String> {
     let Json::Obj(fields) = v else {
@@ -951,7 +1000,7 @@ pub fn read_checked(bytes: &[u8]) -> Result<Manifest, String> {
 }
 
 impl Manifest {
-    /// Whether computer players play otherwise with the mod: it plays for them or steers what
+    /// Whether every computer player plays otherwise with the mod: it plays for them or steers what
     /// they build (`AllowComputerPlay` and the hooks named `AI…` of btm's `specs/hooks.md`), or
     /// has a module or a default profile in place of the game's own.
     pub fn changes_computers(&self) -> bool {
@@ -1068,6 +1117,17 @@ impl Manifest {
                     ));
                 }
             }
+        }
+        let has_turn = self.hooks.iter().any(|h| h.hook == COMPUTER_TURN);
+        if has_turn && self.computers.is_empty() {
+            return Err(format!(
+                "hook {COMPUTER_TURN}: the mod has no key computers"
+            ));
+        }
+        if !has_turn && !self.computers.is_empty() {
+            return Err(format!(
+                "key computers is given and the mod has no handler of {COMPUTER_TURN}"
+            ));
         }
         if let Some(n) = self.lua_memory {
             if !self.has_synced_lua() {
@@ -1253,6 +1313,68 @@ mod tests {
             ok(&unsynced(p));
         }
         assert!(bad(&format!(r#"{{"format": 1, "name": "x", "version": "1", "parts": [{{"kind": "data", "digest": "{}", "path": "a"}}]}}"#, D.to_uppercase())).contains("digest"));
+    }
+
+    #[test]
+    fn a_mod_offers_ais_for_computer_players() {
+        let hook = r#", "hooks": [{"hook": "ComputerTurn", "part": "m"}]"#;
+        let with = |computers: &str, hook: &str| {
+            let t = format!(
+                r#"{{"format": 1, "name": "x", "version": "1", "parts": [{{"kind": "lua", "digest": "{D}", "name": "m"}}]{computers}{hook}}}"#
+            );
+            read_checked(t.as_bytes())
+        };
+        let of = |list: &str| with(&format!(r#", "computers": {list}"#), hook);
+        let m =
+            of(r#"[{"name": "easy", "title": "Raider (Easy)"}, {"title": " ", "name": "2_b-c"}]"#)
+                .unwrap();
+        let shown: Vec<_> = m.computers.iter().map(|c| (&*c.name, &*c.title)).collect();
+        assert_eq!(shown, [("easy", "Raider (Easy)"), ("2_b-c", " ")]);
+        assert!(!m.changes_computers());
+
+        let many = |n: usize| {
+            let all: Vec<String> = (0..n)
+                .map(|i| format!(r#"{{"name": "a{i}", "title": "A"}}"#))
+                .collect();
+            format!("[{}]", all.join(","))
+        };
+        assert_eq!(of(&many(16)).unwrap().computers.len(), 16);
+        let one =
+            |name: &str, title: &str| format!(r#"[{{"name": "{name}", "title": "{title}"}}]"#);
+        let (long_name, long_title) = ("a".repeat(33), "a".repeat(65));
+        of(&one(&long_name[1..], &long_title[1..])).unwrap();
+        for (list, why) in [
+            (many(17), "more than 16 entries"),
+            ("[]".into(), "computers is empty"),
+            ("{}".into(), "computers is not an array"),
+            ("[1]".into(), "computers[0] is not an object"),
+            (one("", "A"), "computers[0].name"),
+            (one("Easy", "A"), "computers[0].name"),
+            (one("a b", "A"), "computers[0].name"),
+            (one(&long_name, "A"), "computers[0].name"),
+            (one("a", ""), "computers[0].title"),
+            (one("a", "é"), "computers[0].title"),
+            (one("a", "\\n"), "computers[0].title"),
+            (one("a", &long_title), "computers[0].title"),
+            (r#"[{"name": "a"}]"#.into(), "computers[0].title is missing"),
+            (r#"[{"title": "a"}]"#.into(), "computers[0].name is missing"),
+            (r#"[{"name": 1, "title": "a"}]"#.into(), "not a string"),
+            (
+                r#"[{"name": "a", "title": "a", "level": 1}]"#.into(),
+                "computers[0].level is not a key",
+            ),
+            (
+                r#"[{"name": "a", "title": "a"}, {"name": "a", "title": "b"}]"#.into(),
+                "computers[1].name repeats the name a",
+            ),
+        ] {
+            let e = of(&list).unwrap_err();
+            assert!(e.contains(why), "{list}: {e}");
+        }
+        let e = with(&format!(r#", "computers": {}"#, one("a", "A")), "").unwrap_err();
+        assert!(e.contains("no handler of ComputerTurn"), "{e}");
+        let e = with("", hook).unwrap_err();
+        assert!(e.contains("no key computers"), "{e}");
     }
 
     #[test]
