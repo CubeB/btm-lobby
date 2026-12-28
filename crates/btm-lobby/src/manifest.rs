@@ -170,6 +170,7 @@ pub struct Manifest {
     /// The settings of scope `client`, which each player picks for itself.
     pub client_settings: Vec<Setting>,
     pub computers: Vec<Computer>,
+    /// Those given by number; the ones given by name aren't kept.
     pub sends: Vec<i32>,
     pub store: u32,
     pub lua_memory: Option<i64>,
@@ -523,7 +524,19 @@ fn check(v: &Json) -> Result<Manifest, String> {
         }
     }
     if let Some(s) = o.get("sends") {
+        let mut names = Vec::new();
         for n in o.arr_of("sends", s, 1024)? {
+            // which names there are depends on the build, so its --check-mods says
+            if let Json::Str(name) = n {
+                if !is_change_name(name) {
+                    return Err(format!("key sends names {name:?}, which is no change"));
+                }
+                if names.contains(&name) {
+                    return Err(format!("key sends repeats the kind {name}"));
+                }
+                names.push(name);
+                continue;
+            }
             let k = o.int_of("sends", n, 0, i32::MAX as i64)? as i32;
             if m.sends.contains(&k) {
                 return Err(format!("key sends repeats the kind {k}"));
@@ -856,6 +869,12 @@ fn handler(at: &str, v: &Json) -> Result<Handler, String> {
         export,
         filter,
     })
+}
+
+fn is_change_name(s: &str) -> bool {
+    (1..=64).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
 }
 
 fn computer(at: &str, v: &Json) -> Result<Computer, String> {
@@ -1265,6 +1284,18 @@ mod tests {
             1024
         );
         assert!(bad(&base(r#", "sends": [-1]"#)).contains("sends"));
+        let named = ok(&base(
+            r#", "sends": ["ORDERS_COMMAND", 356, "UNITS_CREATE"]"#,
+        ));
+        assert_eq!(named.sends, [356]);
+        assert_eq!(
+            bad(&base(r#", "sends": ["UNITS_CREATE", 3, "UNITS_CREATE"]"#)),
+            "key sends repeats the kind UNITS_CREATE"
+        );
+        for name in ["", "orders_command", "A B", &"A".repeat(65)] {
+            let e = bad(&base(&format!(r#", "sends": ["{name}"]"#)));
+            assert!(e.contains("which is no change"), "{e}");
+        }
         assert!(ok(&base("")).sends.is_empty());
         assert!(bad(&base(r#", "settings": [{"name": "m", "type": "choice", "default": "a", "choices": ["a", "b "]}]"#)).contains("doesn't end with a space"));
         assert!(
