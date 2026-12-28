@@ -26,6 +26,8 @@ use lobby_core::{Identity, Settings};
 use lobby_net::{Mode, Outcome};
 
 const MATCH_WAIT: u64 = 600;
+/// How btm's own AI is shown. A new computer player has it, and there is no list without an AI of a mod.
+const OWN_AI: &str = "Computer";
 
 fn player(dir: &Path) -> Driver {
     std::fs::create_dir_all(dir).unwrap();
@@ -132,14 +134,17 @@ async fn play_with_computers(
 ) {
     until(clock, host, guest, 30, "the host can pick AIs", |h, _| {
         let choices = h.computer_choices();
-        labels.iter().all(|l| choices.iter().any(|c| c.label == *l))
+        let mut of_mods = labels.iter().filter(|l| *l != OWN_AI);
+        of_mods.all(|l| choices.iter().any(|c| c.label == *l))
     })
     .await;
     for (slot, label) in (2..).zip(labels) {
-        let mut choices = host.lobby().computer_choices().into_iter();
-        let choice = choices.find(|c| c.label == *label).unwrap();
         host.send(Msg::AddComputer(slot));
-        host.send(Msg::SeatComputer(slot, choice.computer));
+        if label != OWN_AI {
+            let mut choices = host.lobby().computer_choices().into_iter();
+            let choice = choices.find(|c| c.label == *label).unwrap();
+            host.send(Msg::SeatComputer(slot, choice.computer));
+        }
     }
     until(clock, host, guest, 30, "both see the AIs", |h, g| {
         [h, g].iter().all(|l| {
