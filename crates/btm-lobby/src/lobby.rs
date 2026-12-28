@@ -1456,6 +1456,14 @@ impl Lobby {
         }
     }
 
+    /// How many seats the map being picked is for: the room's, else the host form's.
+    pub fn picker_seats(&self) -> usize {
+        match (&self.session, &self.host_form) {
+            (Session::None, Some(form)) => form.seats,
+            _ => self.seats().len(),
+        }
+    }
+
     pub fn room_map(&self) -> &str {
         match &self.session {
             Session::Host(h) => h.room.as_ref().map(|r| r.map()).unwrap_or(&h.form.map),

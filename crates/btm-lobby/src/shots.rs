@@ -154,6 +154,10 @@ fn map(name: &str, size: &str, planet: &str, low: [u8; 3], high: [u8; 3]) -> Map
 
 fn maps() -> Msg {
     let from = |source: MapSource, m: MapInfo| MapInfo { source, ..m };
+    let for_players = |players: &str, m: MapInfo| MapInfo {
+        players: players.into(),
+        ..m
+    };
     Msg::MapsLoaded {
         dir: "/games/ta".into(),
         result: Ok(Arc::new(vec![
@@ -179,12 +183,15 @@ fn maps() -> Msg {
             ),
             from(
                 MapSource::CoreContingency,
-                map(
-                    "Low Isle",
-                    "14 x 14",
-                    "Archipelago",
-                    [30, 80, 120],
-                    [214, 200, 140],
+                for_players(
+                    "2, 3",
+                    map(
+                        "Low Isle",
+                        "14 x 14",
+                        "Archipelago",
+                        [30, 80, 120],
+                        [214, 200, 140],
+                    ),
                 ),
             ),
             map(
@@ -826,6 +833,7 @@ fn shots_of_setup_and_games() {
     l.update(Msg::OpenMapPicker);
     l.update(Msg::PickMap("Painted Shelf".into()));
     shot("map-picker", "Rust", WIDE, &l);
+    shot("map-picker-tall", "Rust", Size::new(860.0, 1100.0), &l);
     shot("map-picker-narrow", "Rust", Size::new(360.0, 640.0), &l);
     let (mut l, _) = lobby("Vesper");
     l.update(Msg::OpenSinglePlayer);

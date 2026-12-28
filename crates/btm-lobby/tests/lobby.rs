@@ -812,6 +812,20 @@ fn the_map_picker_changes_the_rooms_map() {
     assert_eq!(w.get(&gk).games()[0].content.map, "Lava Run");
 }
 
+#[test]
+fn the_map_picker_goes_by_the_seats_of_the_form_then_the_room() {
+    let (mut l, _) = ready("Hostess");
+    l.update(Msg::OpenHostForm);
+    l.update(Msg::HostSeats(6));
+    assert_eq!(l.picker_seats(), 6);
+
+    let (mut w, hk, _) = seated();
+    let seats = w.get(&hk).seats().len();
+    assert_eq!(w.get(&hk).picker_seats(), seats);
+    w.send(hk, Msg::AddSeat);
+    assert_eq!(w.get(&hk).picker_seats(), seats + 1);
+}
+
 fn first_run() -> Lobby {
     let pk = Identity::generate().public_key();
     Lobby::new("/cfg".into(), Settings::default(), pk, NOW).0
