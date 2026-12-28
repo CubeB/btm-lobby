@@ -1,5 +1,6 @@
 //! The config directory and `settings.toml` (DESIGN section 1).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize};
@@ -102,6 +103,25 @@ pub struct Settings {
     /// The account whose nsec the player has seen, so the lobby doesn't ask them for a backup.
     #[serde(deserialize_with = "readable_key")]
     pub nsec_viewed: Option<PublicKey>,
+    /// The player's own values of mods' client settings, by the mod's name, so that they outlast
+    /// its versions (DESIGN 7.8).
+    #[serde(deserialize_with = "readable_mod_settings")]
+    pub mod_settings: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+/// Leaves out what isn't a mod's table or a text in one, as [`readable_colors`] does with colours.
+fn readable_mod_settings<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<BTreeMap<String, BTreeMap<String, String>>, D::Error> {
+    let all = toml::Value::deserialize(d)?;
+    let mods = all.as_table().into_iter().flatten();
+    Ok(mods
+        .filter_map(|(name, of)| {
+            let values = of.as_table()?.iter();
+            let values = values.filter_map(|(n, v)| Some((n.clone(), v.as_str()?.to_string())));
+            Some((name.clone(), values.collect()))
+        })
+        .collect())
 }
 
 /// Leaves out what isn't a key, as [`readable_colors`] does with colours.
@@ -146,6 +166,7 @@ impl Default for Settings {
             blocked: Vec::new(),
             blocked_before_import: Vec::new(),
             nsec_viewed: None,
+            mod_settings: BTreeMap::new(),
         }
     }
 }
@@ -183,6 +204,12 @@ impl Settings {
         self.recent_colors.retain(|c| *c != color);
         self.recent_colors.insert(0, color);
         self.recent_colors.truncate(RECENT_COLORS_MAX);
+    }
+
+    /// Keeps the player's own value of a mod's client setting.
+    pub fn set_mod_setting(&mut self, of: &str, name: &str, value: String) {
+        let values = self.mod_settings.entry(of.to_string()).or_default();
+        values.insert(name.to_string(), value);
     }
 
     /// Whether first-run setup is done: a name and a game directory.
@@ -280,6 +307,7 @@ mod tests {
         s.notifications = false;
         s.nsec_viewed = Some(crate::Identity::generate().public_key());
         s.note_color(Rgb([212, 255, 30]));
+        s.set_mod_setting("Snow. Deep", "tracks", "0".into());
         s.blossom_servers = vec!["https://cdn.example.com".into()];
         s.game_dir = Some("/games/ta".into());
         s.relays = vec!["ws://127.0.0.1:7777".into()];
@@ -319,6 +347,16 @@ mod tests {
     fn a_bad_viewed_key_doesnt_cost_the_other_settings() {
         let s: Settings = toml::from_str("name = \"x\"\nnsec_viewed = true\n").unwrap();
         assert_eq!((s.name.as_str(), s.nsec_viewed), ("x", None));
+    }
+
+    #[test]
+    fn a_bad_mod_setting_is_left_out() {
+        let file = "name = \"x\"\n[mod_settings]\nGlow = 1\n[mod_settings.Snow]\ntracks = \"0\"\ndepth = 3\n";
+        let s: Settings = toml::from_str(file).unwrap();
+        assert_eq!(s.name, "x");
+        assert_eq!(s.mod_settings.len(), 1);
+        let snow = [("tracks".to_string(), "0".to_string())];
+        assert_eq!(s.mod_settings["Snow"], snow.into());
     }
 
     #[test]
