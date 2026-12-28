@@ -204,6 +204,7 @@ fn kinds(fx: &[Effect]) -> Vec<&'static str> {
             },
             Effect::CheckBtm(_) => "check",
             Effect::FetchReleases => "releases",
+            Effect::LookForBtm => "look-for-btm",
             Effect::ScanBuilds => "builds",
             Effect::Download { .. } => "download",
             Effect::RemoveBuild(_) => "remove-build",
@@ -5391,6 +5392,151 @@ fn the_settings_page_downloads_the_newest_btm() {
     assert_eq!(l.notice(), Some("You have the newest btm already, v0.1.4."));
 }
 
+/// What the lobby gets when it looks for a newer btm by itself.
+fn looked(ids: &[&str]) -> Msg {
+    Msg::LookedForBtm(Ok(Arc::new(ids.iter().map(|id| release(id)).collect())))
+}
+
+fn newer(l: &Lobby) -> Option<(&str, &str)> {
+    l.newer_btm().map(|(new, mine)| (new.id.as_str(), mine))
+}
+
+fn looks(l: &mut Lobby, at: u64) -> bool {
+    kinds(&l.update(Msg::Tick(at))).contains(&"look-for-btm")
+}
+
+#[test]
+fn a_newer_btm_is_told_of_and_downloaded_when_asked() {
+    let (mut l, _) = ready("Me");
+    l.update(Msg::Focused(false));
+    assert!(looks(&mut l, NOW + 1));
+    assert!(!looks(&mut l, NOW + 2), "asked already");
+    assert!(l.update(looked(&[RELEASE])).is_empty());
+    assert_eq!(newer(&l), None);
+
+    assert!(looks(&mut l, NOW + 2 + 60 * 60));
+    let Msg::LookedForBtm(Ok(list)) = looked(&["v0.1.5", RELEASE]) else {
+        unreachable!()
+    };
+    let mut early = (*list).clone();
+    early[0].asset = None;
+    let fx = l.update(Msg::LookedForBtm(Ok(Arc::new(early))));
+    assert!(fx.is_empty(), "nothing for this computer yet");
+    assert_eq!(newer(&l), None);
+    let fx = l.update(looked(&["v0.1.5", RELEASE]));
+    assert_eq!(notes(&fx), ["btm v0.1.5 is out"]);
+    assert_eq!(newer(&l), Some(("v0.1.5", RELEASE)));
+    let fx = l.update(looked(&["v0.1.5", RELEASE]));
+    assert!(fx.is_empty(), "told once, and nothing is downloaded");
+
+    assert_eq!(
+        kinds(&l.update(Msg::DownloadBtm("v0.1.5".into()))),
+        ["releases"]
+    );
+    let token = download_token(&l.update(releases(&["v0.1.5", RELEASE])));
+    l.update(Msg::DownloadBtm("v0.1.5".into()));
+    assert_eq!(l.notice(), Some("Another btm is downloading."));
+    l.update(Msg::Downloaded {
+        token,
+        result: Ok(kept("v0.1.5")),
+    });
+    assert_eq!(newer(&l), None);
+}
+
+#[test]
+fn a_newer_btm_is_told_of_whoever_heard_of_it_first() {
+    // the host form's list had it before its archive was there
+    let (mut l, _) = ready("Me");
+    let mut early = vec![release("v0.1.5"), release(RELEASE)];
+    early[0].asset = None;
+    l.update(Msg::OpenHostForm);
+    l.update(Msg::Releases(Ok(Arc::new(early))));
+    l.update(Msg::CloseHostForm);
+    l.update(Msg::Focused(false));
+    let fx = l.update(looked(&["v0.1.5", RELEASE]));
+    assert_eq!(notes(&fx), ["btm v0.1.5 is out"]);
+    l.update(Msg::DownloadBtm("v0.1.5".into()));
+    download_token(&l.update(releases(&["v0.1.5", RELEASE])));
+
+    // the player's own request finds it
+    let (mut l, _) = ready("Me");
+    l.update(looked(&[RELEASE]));
+    l.update(Msg::Focused(false));
+    l.update(Msg::RefreshReleases);
+    let fx = l.update(releases(&["v0.1.5", RELEASE]));
+    assert_eq!(notes(&fx), ["btm v0.1.5 is out"]);
+
+    // it was a prerelease first
+    let (mut l, _) = ready("Me");
+    l.update(Msg::Focused(false));
+    let mut first = vec![release("v0.1.5"), release(RELEASE)];
+    first[0].prerelease = true;
+    l.update(Msg::LookedForBtm(Ok(Arc::new(first))));
+    let fx = l.update(looked(&["v0.1.5", RELEASE]));
+    assert_eq!(notes(&fx), ["btm v0.1.5 is out"]);
+}
+
+#[test]
+fn a_fix_of_an_older_btm_is_not_news() {
+    let (mut l, _) = bare("Me");
+    l.update(Msg::Builds(vec![kept("v0.1.5")]));
+    let mut list = vec![release("v0.1.4"), release("v0.1.5")];
+    list[0].published = "2026-12-24T10:00:00Z".into();
+    l.update(Msg::LookedForBtm(Ok(Arc::new(list))));
+    assert_eq!(newer(&l), None);
+}
+
+#[test]
+fn a_btm_that_was_out_at_the_start_shows_only_in_the_window() {
+    let (mut l, _) = ready("Me");
+    l.update(Msg::Focused(false));
+    assert!(l.update(looked(&["v0.1.5", RELEASE])).is_empty());
+    assert_eq!(newer(&l), Some(("v0.1.5", RELEASE)));
+}
+
+#[test]
+fn a_newer_btm_is_one_the_lobby_would_pick() {
+    let (mut l, _) = ready("Me");
+    l.update(looked(&["v0.2.0-rc.1", RELEASE]));
+    assert_eq!(newer(&l), None, "a prerelease");
+    l.update(Msg::ShowPrereleases(true));
+    assert_eq!(newer(&l), Some(("v0.2.0-rc.1", RELEASE)));
+    l.update(Msg::ShowPrereleases(false));
+
+    l.update(Msg::Builds(vec![kept("v0.2.0-rc.1")]));
+    l.update(looked(&["v0.2.0-rc.1", RELEASE]));
+    assert_eq!(newer(&l), None, "older than the one kept");
+}
+
+#[test]
+fn the_look_for_a_newer_btm_disturbs_nobody_and_can_be_turned_off() {
+    let (mut l, _) = bare("Me");
+    assert!(!looks(&mut l, NOW + 1), "no btm is kept");
+    l.update(Msg::Builds(vec![kept(RELEASE)]));
+    l.update(Msg::OpenHostForm);
+    l.update(releases(&[RELEASE]));
+    assert!(!looks(&mut l, NOW + 2), "the form has just asked");
+    assert!(looks(&mut l, NOW + 2 * 60 * 60));
+    l.update(looked(&["v0.1.5", RELEASE]));
+    assert_eq!(
+        l.host_form().unwrap().btm,
+        Some(BtmChoice::Release(RELEASE.into())),
+        "the form stays as it is"
+    );
+
+    assert!(looks(&mut l, NOW + 4 * 60 * 60));
+    l.update(Msg::LookedForBtm(Err("offline".into())));
+    assert_eq!(l.notice(), None);
+    assert_eq!(newer(&l), Some(("v0.1.5", RELEASE)), "still known");
+    assert!(!looks(&mut l, NOW + 4 * 60 * 60 + 60));
+    assert!(looks(&mut l, NOW + 4 * 60 * 60 + 10 * 60));
+
+    let fx = l.update(Msg::LookForBtm(false));
+    assert!(matches!(&fx[..], [Effect::SaveSettings(s)] if !s.check_btm));
+    assert_eq!(newer(&l), None);
+    assert!(!looks(&mut l, NOW + 9 * 60 * 60));
+}
+
 #[test]
 fn a_kept_prerelease_is_picked_only_when_prereleases_are_shown() {
     let manual = "btm-playtest-60f3d68";
@@ -9306,6 +9452,7 @@ fn who_publishes_a_mod_is_asked_until_it_is_known() {
 #[test]
 fn follows_that_couldnt_be_read_are_asked_for_again() {
     let (mut l, _) = ready("Me");
+    l.update(Msg::LookForBtm(false));
     l.update(Msg::Follows(Err("no relay answered".into())));
     assert!(l.notice().unwrap().contains("Could not read your follows"));
     l.update(Msg::DismissNotice);

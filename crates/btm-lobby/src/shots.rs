@@ -1943,6 +1943,52 @@ fn shots_of_installing_and_updating() {
     shot("update-offer", "Lagoon", WIDE, &l);
 }
 
+/// A lobby with btm v0.2.0 that has seen v0.3.0 come out.
+fn behind() -> Lobby {
+    let (mut l, _) = lobby("Wren");
+    list(&mut l);
+    let release = |id: &str, day: u8| Release {
+        id: id.into(),
+        prerelease: false,
+        published: format!("2026-12-{day}T12:00:00Z"),
+        asset: Some(Asset {
+            name: "btm".into(),
+            url: "https://example.invalid".into(),
+            size: 7_400_000,
+            sha256: [0; 32],
+        }),
+        mods: None,
+    };
+    let all = vec![release("v0.3.0", 25), release("v0.2.0", 20)];
+    l.update(Msg::LookedForBtm(Ok(Arc::new(all))));
+    l
+}
+
+#[test]
+#[ignore = "draws pictures"]
+fn shots_of_a_newer_btm() {
+    let mut l = behind();
+    shot("btm-news", "Lagoon", WIDE, &l);
+    shot("btm-news-narrow", "Frost", Size::new(360.0, 640.0), &l);
+    l.update(Msg::Tab(Tab::Settings));
+    shot("btm-settings", "Rust", Size::new(860.0, 1300.0), &l);
+}
+
+#[test]
+fn the_line_about_a_newer_btm_leads_to_its_notes_and_downloads_it() {
+    let l = behind();
+    let press = |label: &str| {
+        let mut ui = Simulator::with_size(iced::Settings::default(), WIDE, ui::view(&l));
+        ui.click(label).unwrap();
+        ui.into_messages().collect::<Vec<Msg>>()
+    };
+    let notes = "https://github.com/ozgb/btm/releases/tag/v0.3.0";
+    let sent = press("Release notes");
+    assert!(matches!(&sent[..], [Msg::Link(LinkMsg::Ask(to))] if to == notes));
+    let sent = press("Download now");
+    assert!(matches!(&sent[..], [Msg::DownloadBtm(id)] if id == "v0.3.0"));
+}
+
 #[test]
 #[ignore = "draws pictures"]
 fn shots_of_banned_units() {
