@@ -1109,6 +1109,7 @@ fn shots_of_a_room_and_its_match() {
                 errors: code as usize,
                 warnings: 0,
             }),
+            rejoin: None,
         }))
     };
     pass(&mut pair, 0, ended(Outcome::Desync, 4));
@@ -1130,6 +1131,43 @@ fn shots_of_a_room_and_its_match() {
         pass(&mut pair, 0, Msg::AddComputer(slot));
     }
     shot("room-ten", "Eclipse", WIDE, &pair[0].0);
+}
+
+#[test]
+#[ignore = "draws pictures"]
+fn shots_of_coming_back_into_a_match() {
+    let mut pair = room(3);
+    let token = match pair[0].0.session() {
+        Session::Host(h) => h.token,
+        s => panic!("{s:?}"),
+    };
+    let flags = Msg::MatchFlags {
+        token,
+        rejoin: true,
+    };
+    pass(&mut pair, 0, flags);
+    pass(&mut pair, 0, Msg::RoomRules(true));
+    pass(&mut pair, 1, Msg::RoomRules(true));
+    shot("rejoin-room-rules-host", "Rust", WIDE, &pair[0].0);
+    shot("rejoin-room-rules-guest", "Rust", WIDE, &pair[1].0);
+    pass(&mut pair, 1, Msg::Ready(true));
+    pass(&mut pair, 0, Msg::Start);
+    pass(&mut pair, 0, Msg::BtmStarted(Ok(())));
+    pass(&mut pair, 1, Msg::BtmStarted(Ok(())));
+    let dropped = Msg::BtmEnded(Ok(Ended {
+        outcome: Outcome::ConnectionLost,
+        code: Some(3),
+        lockstep: Some("the connection to the host was lost\n".into()),
+        log: None,
+        rejoin: Some(300),
+    }));
+    pass(&mut pair, 1, dropped);
+    pass(&mut pair, 1, Msg::Tick(NOW + 28));
+    shot("rejoin-outcome", "Rust", WIDE, &pair[1].0);
+    let narrow = Size::new(360.0, 640.0);
+    shot("rejoin-outcome-narrow", "Rust", narrow, &pair[1].0);
+    pass(&mut pair, 1, Msg::CloseOutcome);
+    shot("rejoin-games", "Lagoon", WIDE, &pair[1].0);
 }
 
 #[test]

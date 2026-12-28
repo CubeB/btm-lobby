@@ -32,7 +32,8 @@ use btm_lobby::lobby::readme::ReadmeMsg;
 use btm_lobby::lobby::{
     AfterDownload, BtmChoice, BtmSettingsState, BtmState, Connection, GameSearch, GuestPhase,
     HostForm, JoinPrompt, JoinRule, Lobby, MapList, MapPicker, Msg, NO_MAPS_LEFT, NOSTR_URL, Page,
-    ReleaseList, ReleaseOption, RequestRow, SeatRow, Session, Tab, Trust, VersionCheck, short_npub,
+    REJOIN_CHOICES, ReleaseList, ReleaseOption, RequestRow, SeatRow, Session, Tab, Trust,
+    VersionCheck, short_npub,
 };
 use btm_lobby::manifest::SettingKind;
 use btm_lobby::maps::{MapInfo, MapSource};
@@ -533,6 +534,24 @@ fn rules(lobby: &Lobby, narrow: bool) -> Element<'_, Msg> {
         _ => text("You play on when you lose your commander").into(),
     };
     parts.push(theme::field("Commander", "", commander, narrow));
+    if let Some((secs, mine)) = lobby.rejoin_setting() {
+        let kept: Element<'_, Msg> = if mine {
+            pick_list(
+                REJOIN_CHOICES.map(KeptFor).to_vec(),
+                Some(KeptFor(secs)),
+                |k| Msg::RejoinSecs(k.0),
+            )
+            .into()
+        } else {
+            text(KeptFor(secs).to_string()).into()
+        };
+        parts.push(theme::field(
+            "Players who drop can come back for",
+            "",
+            kept,
+            narrow,
+        ));
+    }
     if let Session::Host(h) = lobby.session() {
         let rule = join_rule_picker(h.join_rule, Msg::JoinRule);
         parts.push(theme::field("Who can join", "", rule, narrow));
@@ -547,6 +566,46 @@ fn rules(lobby: &Lobby, narrow: bool) -> Element<'_, Msg> {
     strip(theme::parts(parts), narrow)
         .padding([PAD, 0.0])
         .into()
+}
+
+/// How long a dropped player's seat is kept, in seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct KeptFor(u32);
+
+impl fmt::Display for KeptFor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            0 => f.write_str("Off"),
+            60 => f.write_str("1 minute"),
+            s if s % 60 == 0 => write!(f, "{} minutes", s / 60),
+            s => write!(f, "{s} seconds"),
+        }
+    }
+}
+
+/// Minutes and seconds, as btm counts a seat down.
+fn clock(secs: u64) -> String {
+    format!("{}:{:02}", secs / 60, secs % 60)
+}
+
+/// The way back into the match this player was dropped from, while its time lasts.
+fn rejoin_offer(lobby: &Lobby) -> Option<Element<'_, Msg>> {
+    let offer = lobby.rejoin_offer()?;
+    let on = lobby.can_rejoin().then_some(Msg::Rejoin);
+    let left = format!(
+        "Your seat in {} is kept: {} left to come back.",
+        offer.saved.title,
+        clock(offer.left(lobby.now()))
+    );
+    let line = row![
+        text(left).width(Fill),
+        button("Rejoin the match")
+            .style(button::accept)
+            .on_press_maybe(on),
+    ]
+    .spacing(GAP * 2.0)
+    .align_y(Alignment::Center);
+    Some(line.into())
 }
 
 fn stop_button(lobby: &Lobby) -> Element<'_, Msg> {
@@ -1043,6 +1102,9 @@ fn games(lobby: &Lobby, narrow: bool) -> Element<'_, Msg> {
         (None, None) => {}
     }
     let mut col = column![];
+    if let Some(offer) = rejoin_offer(lobby) {
+        col = col.push(theme::news(offer, narrow));
+    }
     if let Some(d) = download_line(lobby, false) {
         col = col.push(theme::news(d, narrow));
     }
@@ -2042,10 +2104,20 @@ fn running(lobby: &Lobby, narrow: bool) -> Element<'_, Msg> {
             "Leave the lobby open. It says how the match ended when you close the game.",
         )
     };
+    // no btm yet: the port of a player on its way back is being looked up
+    let preparing = lobby.btm() == BtmState::Idle
+        && matches!(lobby.session(), Session::Guest(g) if g.returning);
+    let state = if preparing {
+        "Setting up the network…"
+    } else {
+        state
+    };
+    let cancel = preparing.then(|| strip(leave_button(lobby), narrow));
     column![
         theme::light(column![heading(state, theme::NAME)].push(about), narrow),
         strip(small(hint), narrow).padding([GAP * 3.0, 0.0]),
     ]
+    .push(cancel)
     .into()
 }
 
@@ -2062,8 +2134,14 @@ fn outcome(lobby: &Lobby, narrow: bool) -> Element<'_, Msg> {
     };
     let mut col = column![].spacing(GAP * 2.0);
     if let Some(l) = &f.lockstep {
+        // lockstep.txt also says why a match was lost or a return refused
+        let label = if f.outcome == Some(Outcome::Desync) {
+            "What differed"
+        } else {
+            "What btm said"
+        };
         col = col.push(theme::field(
-            "What differed",
+            label,
             "",
             selectable(text(l.trim_end().to_string())),
             narrow,
@@ -2093,7 +2171,9 @@ fn outcome(lobby: &Lobby, narrow: bool) -> Element<'_, Msg> {
             .align_y(Alignment::Center);
             strip(line.wrap(), narrow).padding([GAP * 2.0, 0.0])
         });
+    let back = rejoin_offer(lobby).map(|line| theme::news(line, narrow));
     column![theme::light(selectable(text(says)), narrow)]
+        .push(back)
         .push(again)
         .push(strip(col, narrow).padding([GAP * 2.0, 0.0]))
         .into()

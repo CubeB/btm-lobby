@@ -59,6 +59,8 @@ pub const RELEASE_ID_MAX: usize = 64;
 pub const TITLE_MAX: usize = 64;
 /// The longest map name, in characters.
 pub const MAP_MAX: usize = 64;
+/// The longest time a dropped player's seat is kept, in seconds, as btm's `--rejoin-secs` allows.
+pub const REJOIN_MAX: u32 = 3600;
 
 pub fn listing_kind() -> Kind {
     Kind::from_u16(LISTING_KIND)
@@ -377,6 +379,10 @@ pub enum Body {
         /// The room's btm can show seats in an `rgb`, so the host takes one in a `seat`.
         #[serde(default, with = "bool01")]
         own_colors: bool,
+        /// How long a player who drops out of the match can come back for, in seconds, 0 when
+        /// they can't; missing when the host's lobby or btm doesn't say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rejoin: Option<u32>,
     },
     /// The guest is ready to play, or no longer is, as asked with `rev` in its seat.
     Ready {
@@ -433,7 +439,10 @@ impl Body {
     fn clean(&mut self) {
         match self {
             Body::Join { name, .. } => *name = clean_name(name),
-            Body::Room { seats, map, .. } => {
+            Body::Room {
+                seats, map, rejoin, ..
+            } => {
+                *rejoin = rejoin.map(|secs| secs.min(REJOIN_MAX));
                 clean_seat_names(seats);
                 *map = clean_text(map, MAP_MAX);
             }
@@ -1080,6 +1089,7 @@ mod tests {
                 mods_rev: 0,
                 started: false,
                 own_colors: false,
+                rejoin: None,
             },
             Body::Room {
                 seats: vec![],
@@ -1091,6 +1101,7 @@ mod tests {
                 mods_rev: 0,
                 started: true,
                 own_colors: true,
+                rejoin: None,
             },
             Body::Ready {
                 rev: 2,
@@ -1196,6 +1207,7 @@ mod tests {
             Message::from_json(old).unwrap().unwrap().body,
             Body::Room {
                 own_colors: false,
+                rejoin: None,
                 ..
             }
         ));
@@ -1640,6 +1652,7 @@ mod tests {
             mods_rev: 0,
             started: false,
             own_colors: false,
+            rejoin: None,
         }) {
             Body::Room { seats, map, .. } => {
                 assert_eq!(seats[1].name.as_deref(), Some("xy"));
@@ -1663,6 +1676,7 @@ mod tests {
             mods_rev: 0,
             started: false,
             own_colors: false,
+            rejoin: None,
         };
         assert!(Message::from_json(&Message::new(G, body).to_json()).is_err());
         let mut c = content();

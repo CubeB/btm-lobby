@@ -11,6 +11,7 @@ use btm_lobby::colors::{FALLBACK, Hsl};
 use btm_lobby::fetch::{GithubLink, LinkedMod, ModFetch};
 use btm_lobby::install::{Place, Report, ThisCopy};
 use btm_lobby::interfaces::Interfaces;
+use btm_lobby::lobby::RejoinEffect;
 use btm_lobby::lobby::backup::{Backup, BackupMsg};
 use btm_lobby::lobby::bans::BanMsg;
 use btm_lobby::lobby::comments::CommentMsg;
@@ -29,7 +30,7 @@ use btm_lobby::lobby::readme::{Body as ReadmeBody, ReadmeMsg};
 use btm_lobby::lobby::{
     BtmChoice, BtmSettingsState, BtmState, Connection, Effect, GameSearch, GuestPhase, HostPhase,
     JOIN_TRIES, JoinRule, Lobby, MapList, Msg, NOSTR_URL, NetInfo, Page, READY_RESEND, ReleaseList,
-    RoomBuild, Session, Sub, Tab, Trust, WAIT_MAX, short_npub,
+    RoomBuild, SLOW_TICKS, Session, Sub, Tab, Trust, WAIT_MAX, short_npub,
 };
 use btm_lobby::maps::{MapInfo, MapSource};
 use btm_lobby::packs::{Pack, PackChange, PackRef, Recent};
@@ -121,6 +122,7 @@ fn bare(name: &str) -> (Lobby, PublicKey) {
             "mod-packs",
             "recent",
             "dm-read",
+            "rejoin-load",
             "connect",
             "maps",
             "look"
@@ -218,6 +220,12 @@ fn kinds(fx: &[Effect]) -> Vec<&'static str> {
             Effect::RelayStatus => "relays",
             Effect::OpenEndpoint { .. } => "open",
             Effect::AskOwnColors { .. } => "own-colours",
+            Effect::AskMatchFlags { .. } => "match-flags",
+            Effect::ReopenEndpoint { .. } => "reopen",
+            Effect::TellBtm(_) => "tell-btm",
+            Effect::Rejoin(RejoinEffect::Load { .. }) => "rejoin-load",
+            Effect::Rejoin(RejoinEffect::Save(_)) => "rejoin-save",
+            Effect::Rejoin(RejoinEffect::Remove(_)) => "rejoin-remove",
             Effect::QueryOutside { .. } => "outside",
             Effect::CloseEndpoint { .. } => "close",
             Effect::Send(_) => "send",
@@ -389,7 +397,8 @@ fn seated_on(host_net: NetInfo, guest_net: NetInfo) -> (World, PublicKey, Public
                 role: Role::Host,
                 ..
             },
-            Effect::AskOwnColors { .. }
+            Effect::AskOwnColors { .. },
+            Effect::AskMatchFlags { .. }
         ]
     ));
     let token = token_of(&fx);
@@ -465,6 +474,7 @@ fn first_run_needs_a_name_and_a_game_directory_and_reads_btms_defaults() {
             "mod-packs",
             "recent",
             "dm-read",
+            "rejoin-load",
             "btm-config",
             "look"
         ]
@@ -718,12 +728,13 @@ fn a_complete_install_lists_its_builds_and_connects_at_once() {
             "mod-packs",
             "recent",
             "dm-read",
+            "rejoin-load",
             "connect",
             "maps",
             "look"
         ]
     );
-    assert!(matches!(&fx[5], Effect::LoadMaps(d) if d == &PathBuf::from("/games/ta")));
+    assert!(matches!(&fx[6], Effect::LoadMaps(d) if d == &PathBuf::from("/games/ta")));
 }
 
 fn map(name: &str) -> MapInfo {
@@ -1309,6 +1320,7 @@ fn host_and_guest_chat_change_seats_and_launch_in_order() {
             errors: 0,
             warnings: 2,
         }),
+        rejoin: None,
     };
     w.send(gk, Msg::BtmEnded(Ok(ended(Outcome::Finished, Some(0)))));
     assert!(
@@ -1353,6 +1365,7 @@ fn a_guest_whose_btm_never_joined_makes_the_host_stop_its_btm() {
             code: Some(2),
             lockstep: Some("lockstep: no answer from the host's address\n".into()),
             log: None,
+            rejoin: None,
         })),
     );
     assert!(kinds(&w.take(&gk)).contains(&"send"));
@@ -1365,6 +1378,7 @@ fn a_guest_whose_btm_never_joined_makes_the_host_stop_its_btm() {
             code: None,
             lockstep: None,
             log: None,
+            rejoin: None,
         })),
     );
     let f = w.get(&hk).outcome().unwrap();
@@ -2825,6 +2839,7 @@ fn a_guest_with_no_answer_at_the_lan_address_tries_the_outside_one() {
             code: Some(2),
             lockstep: None,
             log: None,
+            rejoin: None,
         }))
     };
     w.send(gk, Msg::BtmStarted(Ok(())));
@@ -2958,6 +2973,7 @@ fn a_guest_does_not_start_btm_with_an_invite_it_cannot_read() {
             mods_rev: 0,
             started: false,
             own_colors: false,
+            rejoin: None,
         }),
     );
     w.take(&gk);
@@ -3092,7 +3108,7 @@ fn the_host_form_offers_kept_releases_first_and_downloads_before_the_room_opens(
         token,
         result: Ok(kept("v0.1.5")),
     });
-    assert_eq!(kinds(&fx), ["builds", "open", "own-colours"]);
+    assert_eq!(kinds(&fx), ["builds", "open", "own-colours", "match-flags"]);
     assert!(!l.subscriptions().contains(&Sub::Download(token)));
     match l.session() {
         Session::Host(h) => assert_eq!(
@@ -3274,7 +3290,7 @@ fn a_host_on_a_local_build_takes_guests_on_the_same_one() {
     );
     w.send(hk, Msg::CreateRoom);
     let fx = w.take(&hk);
-    assert_eq!(kinds(&fx), ["save", "open", "own-colours"]);
+    assert_eq!(kinds(&fx), ["save", "open", "own-colours", "match-flags"]);
     assert!(matches!(&fx[0], Effect::SaveSettings(s) if s.local_btm == Some(PathBuf::from(LOCAL))));
     w.send(
         hk,
@@ -5167,7 +5183,10 @@ fn hosting_goes_before_a_newest_btm_still_looked_up() {
     l.update(Msg::DownloadNewest);
     l.update(Msg::Tab(Tab::Games));
     l.update(Msg::OpenHostForm);
-    assert_eq!(kinds(&l.update(Msg::CreateRoom)), ["open", "own-colours"]);
+    assert_eq!(
+        kinds(&l.update(Msg::CreateRoom)),
+        ["open", "own-colours", "match-flags"]
+    );
     l.update(Msg::Leave);
     assert!(l.update(releases(&["v0.1.5", RELEASE])).is_empty());
     assert!(l.download().is_none());
@@ -5187,7 +5206,7 @@ fn a_newest_btm_downloading_gives_way_to_a_game() {
     l.update(Msg::HostBtm(BtmChoice::Release(RELEASE.into())));
     assert_eq!(
         kinds(&l.update(Msg::CreateRoom)),
-        ["open", "own-colours"],
+        ["open", "own-colours", "match-flags"],
         "on a kept one"
     );
     l.update(Msg::Downloaded {
@@ -5206,7 +5225,7 @@ fn a_newest_btm_downloading_gives_way_to_a_game() {
         token,
         result: Ok(kept("v0.1.5")),
     });
-    assert_eq!(kinds(&fx), ["builds", "open", "own-colours"]);
+    assert_eq!(kinds(&fx), ["builds", "open", "own-colours", "match-flags"]);
 
     let (mut l, _) = bare("Me");
     let token = downloading(&mut l);
@@ -5579,6 +5598,7 @@ fn ended(outcome: Outcome, code: Option<i32>) -> Msg {
         code,
         lockstep: None,
         log: None,
+        rejoin: None,
     }))
 }
 
@@ -9262,4 +9282,226 @@ fn the_mods_page_doesnt_put_off_reading_the_follows() {
     l.update(Msg::Tab(Tab::Mods));
     let fx = l.update(Msg::Tick(NOW + 5 * 60));
     assert!(kinds(&fx).contains(&"follows"), "{fx:?}");
+}
+
+fn dropped(outcome: Outcome, code: i32) -> Msg {
+    Msg::BtmEnded(Ok(Ended {
+        outcome,
+        code: Some(code),
+        lockstep: None,
+        log: None,
+        rejoin: Some(300),
+    }))
+}
+
+/// A host whose btm keeps seats and a guest, both in a running match.
+fn playing() -> (World, PublicKey, PublicKey) {
+    let (mut w, hk, gk) = seated();
+    let token = match w.get(&hk).session() {
+        Session::Host(h) => h.token,
+        s => panic!("{s:?}"),
+    };
+    w.send(
+        hk,
+        Msg::MatchFlags {
+            token,
+            rejoin: true,
+        },
+    );
+    assert_eq!(w.get(&gk).rejoin_setting(), Some((300, false)));
+    w.send(hk, Msg::RejoinSecs(120));
+    assert_eq!(w.get(&hk).rejoin_setting(), Some((120, true)));
+    assert_eq!(w.get(&gk).rejoin_setting(), Some((120, false)));
+    w.take(&hk);
+    w.take(&gk);
+    w.send(hk, Msg::Start);
+    let fx = w.take(&hk);
+    let seats = fx.iter().find_map(|e| match e {
+        Effect::StartHost { launch, .. } => launch.rejoin_secs,
+        _ => None,
+    });
+    assert_eq!(seats, Some(120));
+    w.send(hk, Msg::BtmStarted(Ok(())));
+    w.send(gk, Msg::BtmStarted(Ok(())));
+    w.take(&hk);
+    w.take(&gk);
+    (w, hk, gk)
+}
+
+/// The guest's way back, up to its btm starting.
+fn goes_back(w: &mut World, gk: PublicKey) -> (lobby_net::GuestLaunch, Vec<Effect>) {
+    w.take(&gk);
+    w.send(gk, Msg::Rejoin);
+    let fx = w.take(&gk);
+    let (token, port) = match &fx[..] {
+        [Effect::ReopenEndpoint { token, port }] => (*token, *port),
+        fx => panic!("{fx:?}"),
+    };
+    assert_eq!(port, 50000);
+    assert_eq!(w.get(&gk).page(), Page::Match);
+    w.send(
+        gk,
+        Msg::Discovered {
+            token,
+            result: Ok(net(port)),
+        },
+    );
+    let fx = w.take(&gk);
+    let launch = fx
+        .iter()
+        .find_map(|e| match e {
+            Effect::StartGuest { launch, .. } => Some(launch.clone()),
+            _ => None,
+        })
+        .expect("a StartGuest");
+    (launch, fx)
+}
+
+#[test]
+fn a_dropped_guest_comes_back_and_the_host_tells_its_btm() {
+    let (mut w, hk, gk) = playing();
+    w.send(gk, dropped(Outcome::ConnectionLost, 3));
+    let fx = w.take(&gk);
+    assert!(kinds(&fx).contains(&"rejoin-save"), "{fx:?}");
+    assert!(!kinds(&fx).contains(&"send"), "the others play on");
+    assert_eq!(w.get(&gk).page(), Page::Outcome);
+    let offer = w.get(&gk).rejoin_offer().unwrap().clone();
+    assert_eq!(offer.left(w.get(&gk).now()), 300);
+
+    let (launch, _) = goes_back(&mut w, gk);
+    assert!(launch.rejoin);
+    assert_eq!((launch.port, launch.slot), (50000, 1));
+    assert_eq!(launch.net_out, offer.saved.launch.net_out);
+    let told = w.take(&hk);
+    match &told[..] {
+        [Effect::TellBtm(lines)] => {
+            assert!(lines.iter().all(|l| l.starts_with("BTM-")) && lines.len() == 1);
+        }
+        fx => panic!("{fx:?}"),
+    }
+    w.send(gk, Msg::BtmStarted(Ok(())));
+    w.take(&gk);
+
+    // refused: the time still runs from the drop, and the host's match goes on
+    w.send(gk, Msg::Tick(NOW + 30));
+    w.take(&gk);
+    w.send(gk, dropped(Outcome::NeverStarted, 2));
+    let fx = w.take(&gk);
+    assert!(!kinds(&fx).contains(&"send"), "{fx:?}");
+    assert!(!kinds(&w.take(&hk)).contains(&"kill"));
+    assert_eq!(
+        w.get(&gk).outcome().unwrap().text,
+        "You couldn't come back into the match."
+    );
+    assert_eq!(w.get(&gk).rejoin_offer().unwrap().left(NOW + 30), 270);
+
+    // the second time it gets in, and drops again: the time starts anew
+    goes_back(&mut w, gk);
+    w.send(gk, Msg::BtmStarted(Ok(())));
+    w.send(gk, dropped(Outcome::ConnectionLost, 3));
+    assert_eq!(w.get(&gk).rejoin_offer().unwrap().left(NOW + 30), 300);
+
+    goes_back(&mut w, gk);
+    w.send(gk, Msg::BtmStarted(Ok(())));
+    w.take(&gk);
+    w.send(gk, dropped(Outcome::Finished, 0));
+    assert!(kinds(&w.take(&gk)).contains(&"rejoin-remove"));
+    assert!(w.get(&gk).rejoin_offer().is_none());
+}
+
+#[test]
+fn a_guest_on_its_way_back_that_gives_up_tells_nobody() {
+    let (mut w, hk, gk) = playing();
+    w.send(gk, dropped(Outcome::ConnectionLost, 3));
+    w.take(&gk);
+    w.send(gk, Msg::Rejoin);
+    w.take(&gk);
+    w.send(gk, Msg::Leave);
+    assert_eq!(kinds(&w.take(&gk)), ["close"]);
+    assert!(w.take(&hk).is_empty());
+    assert!(w.get(&gk).rejoin_offer().is_some());
+}
+
+#[test]
+fn a_btm_without_a_rejoin_txt_offers_nothing() {
+    let (mut w, _, gk) = playing();
+    w.send(gk, ended(Outcome::ConnectionLost, Some(3)));
+    assert!(w.get(&gk).rejoin_offer().is_none());
+}
+
+#[test]
+fn the_offer_ends_with_the_room_the_time_or_another_room() {
+    // the host's `closed`
+    let (mut w, hk, gk) = playing();
+    w.send(gk, dropped(Outcome::ConnectionLost, 3));
+    w.take(&gk);
+    w.send(hk, ended(Outcome::Finished, Some(0)));
+    assert!(kinds(&w.take(&gk)).contains(&"rejoin-remove"));
+    assert!(w.get(&gk).rejoin_offer().is_none());
+
+    // the time
+    let (mut w, _, gk) = playing();
+    w.send(gk, dropped(Outcome::ConnectionLost, 3));
+    w.take(&gk);
+    w.send(gk, Msg::Tick(NOW + 299));
+    assert!(w.get(&gk).rejoin_offer().is_some());
+    w.take(&gk);
+    w.send(gk, Msg::Tick(NOW + 300));
+    assert!(kinds(&w.take(&gk)).contains(&"rejoin-remove"));
+    assert!(w.get(&gk).rejoin_offer().is_none());
+
+    // a room of one's own
+    let (mut w, _, gk) = playing();
+    w.send(gk, dropped(Outcome::ConnectionLost, 3));
+    w.take(&gk);
+    w.send(gk, Msg::OpenHostForm);
+    w.send(gk, Msg::CreateRoom);
+    assert!(kinds(&w.take(&gk)).contains(&"rejoin-remove"));
+}
+
+#[test]
+fn what_is_kept_while_btm_runs_is_offered_after_a_restart() {
+    let (mut w, hk, gk) = playing();
+    let mut kept = Vec::new();
+    for i in 1..=SLOW_TICKS {
+        w.send(gk, Msg::Tick(NOW + i));
+        kept.extend(w.take(&gk));
+    }
+    let offer = kept
+        .iter()
+        .find_map(|e| match e {
+            Effect::Rejoin(RejoinEffect::Save(s)) => Some(btm_lobby::rejoin::Offer {
+                saved: (**s).clone(),
+                secs: 300,
+            }),
+            _ => None,
+        })
+        .expect("kept while it runs");
+    assert!(offer.saved.launch.rejoin);
+
+    let (lobby, key) = ready("Guest");
+    let mut w2 = World::new(vec![(lobby, key)]);
+    w2.send(key, Msg::Tick(NOW + 60));
+    w2.send(key, Msg::RejoinLoaded(Some(Box::new(offer.clone()))));
+    assert_eq!(w2.get(&key).page(), Page::Outcome);
+    assert!(w2.get(&key).can_rejoin());
+
+    // a `closed` that came before the file was read counts
+    let closed = lobby_core::protocol::Message::new(
+        offer.saved.game.clone(),
+        lobby_core::protocol::Body::Closed,
+    );
+    let (lobby, key) = ready("Guest");
+    let mut w3 = World::new(vec![(lobby, key)]);
+    w3.send(
+        key,
+        Msg::Incoming(Incoming {
+            sender: hk,
+            created_at: NOW,
+            message: closed,
+        }),
+    );
+    w3.send(key, Msg::RejoinLoaded(Some(Box::new(offer))));
+    assert!(w3.get(&key).rejoin_offer().is_none());
+    assert!(kinds(&w3.take(&key)).contains(&"rejoin-remove"));
 }

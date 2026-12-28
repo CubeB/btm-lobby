@@ -10,8 +10,8 @@ use nostr::prelude::PublicKey;
 use crate::mods::{Digest, RoomMod, check_room_mods, is_computer_name};
 use crate::protocol::{
     Body, CHAT_MAX, ListingContent, ListingState, MAP_MAX, MAX_COLOR, MAX_SEATS, MAX_TEAM,
-    MIN_SEATS, Message, RefuseReason, Rgb, Seat, SeatComputer, SeatKind, SeatReady, Side,
-    TITLE_MAX,
+    MIN_SEATS, Message, REJOIN_MAX, RefuseReason, Rgb, Seat, SeatComputer, SeatKind, SeatReady,
+    Side, TITLE_MAX,
 };
 use crate::settings::clean_name;
 use crate::text::clean_text;
@@ -237,6 +237,15 @@ pub struct Near {
     pub lan: SocketAddrV4,
 }
 
+/// The outside address a seated guest of a started match has just sent, and the one on its own
+/// network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Heard {
+    pub from: PublicKey,
+    pub addr: SocketAddrV4,
+    pub lan: Option<SocketAddrV4>,
+}
+
 /// The host's room.
 #[derive(Debug, Clone)]
 pub struct Room {
@@ -250,6 +259,10 @@ pub struct Room {
     /// The last `rev` that a seat's `ready` was given.
     ready_rev: u64,
     own_colors: bool,
+    /// How long a dropped player's seat is kept, in seconds; `None` when the room's btm can't.
+    rejoin_secs: Option<u32>,
+    /// The last address heard since the start, until it is taken.
+    heard: Option<Heard>,
     btm: String,
     invite: String,
     seats: Vec<Seat>,
@@ -303,6 +316,8 @@ impl Room {
             mods_rev: 0,
             ready_rev: 0,
             own_colors: false,
+            rejoin_secs: None,
+            heard: None,
             btm: setup.btm,
             invite: setup.invite,
             seats,
@@ -369,6 +384,27 @@ impl Room {
             }
         }
         Ok(self.room_to_all())
+    }
+
+    pub fn rejoin_secs(&self) -> Option<u32> {
+        self.rejoin_secs
+    }
+
+    /// Says how long a dropped player's seat is kept, 0 for not at all; a new room says nothing.
+    pub fn set_rejoin_secs(&mut self, secs: Option<u32>) -> Result<Vec<Outgoing>, RoomError> {
+        self.require_open()?;
+        let secs = secs.map(|s| s.min(REJOIN_MAX));
+        if secs == self.rejoin_secs {
+            return Ok(Vec::new());
+        }
+        self.rejoin_secs = secs;
+        Ok(self.room_to_all())
+    }
+
+    /// The address of a seated guest that the last message to [`Room::handle`] brought after the
+    /// start: btm is to hear of it, as the guest may be on its way back.
+    pub fn take_heard(&mut self) -> Option<Heard> {
+        self.heard.take()
     }
 
     pub fn state(&self) -> RoomState {
@@ -956,6 +992,15 @@ impl Room {
                 {
                     g.addr = Some(addr.clone());
                     g.lan = lan.as_deref().and_then(|a| a.parse().ok());
+                    if self.state == RoomState::Started
+                        && let Ok(addr) = addr.parse()
+                    {
+                        self.heard = Some(Heard {
+                            from,
+                            addr,
+                            lan: g.lan,
+                        });
+                    }
                 }
                 Vec::new()
             }
@@ -1301,6 +1346,7 @@ impl Room {
             mods_rev: self.mods_rev,
             started: self.state == RoomState::Started,
             own_colors: self.own_colors,
+            rejoin: self.rejoin_secs,
         };
         vec![self.to(to, body)]
     }
@@ -1407,6 +1453,7 @@ pub struct GuestView {
     /// The host has started the match, and `launch` is on its way.
     started: bool,
     own_colors: bool,
+    rejoin_secs: Option<u32>,
     /// The host asked again after this guest said it was ready.
     ready_undone: bool,
     seq: u64,
@@ -1435,10 +1482,31 @@ impl GuestView {
             },
             started: false,
             own_colors: false,
+            rejoin_secs: None,
             ready_undone: false,
             seq: 0,
             chat: VecDeque::new(),
         }
+    }
+
+    /// The view of a match this guest was dropped from and is on its way back into: it has no
+    /// seats, since no `room` comes again.
+    pub fn returning(
+        game: impl Into<String>,
+        host: PublicKey,
+        me: PublicKey,
+        invite: String,
+    ) -> Self {
+        let mut view = Self::new(game, host, me);
+        view.status = GuestStatus::Launched;
+        view.invite = Some(invite);
+        view
+    }
+
+    /// How long a player who drops out of the match can come back for, in seconds, 0 when they
+    /// can't; `None` when the host hasn't said.
+    pub fn rejoin_secs(&self) -> Option<u32> {
+        self.rejoin_secs
     }
 
     /// A view seeded with a listing's seats and map until the first `room` comes.
@@ -1682,6 +1750,7 @@ impl GuestView {
                 mods_rev,
                 started,
                 own_colors,
+                rejoin,
             } => {
                 if *seq != 0 && *seq <= self.seq {
                     return None;
@@ -1694,6 +1763,7 @@ impl GuestView {
                 self.mods_rev = *mods_rev;
                 self.started = *started;
                 self.own_colors = *own_colors;
+                self.rejoin_secs = *rejoin;
                 if let Some(theirs) = self.my_seat().and_then(|s| s.ready) {
                     let anew = theirs.rev != self.ready.rev;
                     self.ready_undone |= anew && self.ready.on;

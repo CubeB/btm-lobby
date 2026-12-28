@@ -28,6 +28,7 @@ use crate::btm_config::{self, BtmSettings};
 use crate::builds::{Installed, Release};
 use crate::colors::{self, Hsl, PlayerColors};
 use crate::maps::{self, MapInfo};
+use crate::rejoin::{Offer, Saved};
 use crate::store::InstalledMod;
 
 pub mod backup;
@@ -44,6 +45,7 @@ mod notify;
 pub mod packs;
 pub mod profile;
 pub mod readme;
+mod returning;
 pub mod updates;
 mod users;
 
@@ -70,6 +72,10 @@ pub const READY_RESEND: u64 = 20;
 pub const SLOW_TICKS: u64 = 5;
 pub const DEFAULT_MAP: &str = "Painted Desert";
 pub const DEFAULT_SEATS: usize = 4;
+/// How long a new room keeps a dropped player's seat, in seconds.
+pub const DEFAULT_REJOIN_SECS: u32 = 300;
+/// What the room offers for it; 0 is off.
+pub const REJOIN_CHOICES: [u32; 4] = [0, 120, 300, 600];
 
 /// What the screen shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -229,6 +235,22 @@ pub enum Effect {
         token: u64,
         program: PathBuf,
     },
+    /// Asks the room's btm whether it keeps the seat of a dropped player; answered by
+    /// `Msg::MatchFlags`.
+    AskMatchFlags {
+        token: u64,
+        program: PathBuf,
+    },
+    /// Binds the port of an earlier match again and discovers its outside address; answered by
+    /// `Msg::Discovered`.
+    ReopenEndpoint {
+        token: u64,
+        port: u16,
+    },
+    /// Writes lines to the stdin of the running host's btm.
+    TellBtm(Vec<String>),
+    /// What is kept on disk of the way back into a match.
+    Rejoin(RejoinEffect),
     /// Drops the endpoint if it is still this token's.
     CloseEndpoint {
         token: u64,
@@ -280,6 +302,18 @@ pub enum Effect {
     },
     /// Reads the units of a game directory; answered by `BanMsg::Loaded`.
     LoadUnits(PathBuf),
+}
+
+/// Work on the files a way back into a match is kept in (docs/DESIGN.md 3.10).
+#[derive(Debug)]
+pub enum RejoinEffect {
+    /// Looks for a seat still kept in the runs under the config directory; answered by
+    /// `Msg::RejoinLoaded`.
+    Load { config_dir: PathBuf, now: u64 },
+    /// Writes it into its run's folder.
+    Save(Box<Saved>),
+    /// Removes what a run's folder keeps of it.
+    Remove(PathBuf),
 }
 
 /// Everything that can happen to the lobby: the player's input and the results of effects.
@@ -439,6 +473,15 @@ pub enum Msg {
         token: u64,
         takes: bool,
     },
+    MatchFlags {
+        token: u64,
+        rejoin: bool,
+    },
+    /// How long the room keeps a dropped player's seat, in seconds; 0 for not at all.
+    RejoinSecs(u32),
+    /// Goes back into the match this player was dropped from.
+    Rejoin,
+    RejoinLoaded(Option<Box<Offer>>),
     Outside {
         token: u64,
         outside: Option<Outside>,
@@ -752,6 +795,10 @@ pub struct HostSession {
     pub build: RoomBuild,
     /// Whether `build` shows players in colours of their own, once it has said so.
     own_colors: bool,
+    /// How long a dropped player's seat is to be kept, in seconds; 0 for not at all.
+    pub rejoin_secs: u32,
+    /// Whether `build` can keep it, once it has said so.
+    pub takes_rejoin: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -784,6 +831,13 @@ pub struct GuestSession {
     ready_sent_at: u64,
     /// The launch with the invite as it came, while btm tries the host's LAN address.
     fallback: Option<GuestLaunch>,
+    /// What btm was last started with.
+    launch: Option<GuestLaunch>,
+    /// This player was dropped from the match and is on its way back in: there is no room, and
+    /// nothing this lobby does may stop the others' match.
+    pub returning: bool,
+    /// The `addr`s still to send again while btm asks the host to be let back in.
+    addr_resends: u8,
 }
 
 #[derive(Debug)]
@@ -914,6 +968,12 @@ pub struct Lobby {
     own: Own,
     backup: Option<Backup>,
     link: Option<Link>,
+    /// A seat in a match this player was dropped from, or is in now.
+    rejoin: Option<Offer>,
+    /// The run's folder that has it on disk.
+    rejoin_kept: Option<PathBuf>,
+    /// Rooms that closed while no room of theirs was joined: what is kept for one is no use.
+    closed_rooms: Vec<(PublicKey, String)>,
 }
 
 impl Lobby {
@@ -985,12 +1045,19 @@ impl Lobby {
             own: Own::default(),
             backup: None,
             link: None,
+            rejoin: None,
+            rejoin_kept: None,
+            closed_rooms: Vec::new(),
         };
         let mut fx = vec![
             Effect::ScanBuilds,
             Effect::Packs(PackEffect::Files(Vec::new())),
             Effect::Packs(PackEffect::ReadRecent),
             Effect::Dms(DmEffect::LoadRead),
+            Effect::Rejoin(RejoinEffect::Load {
+                config_dir: lobby.config_dir.clone(),
+                now,
+            }),
         ];
         if complete {
             fx.extend(lobby.connect());
@@ -2323,14 +2390,20 @@ impl Lobby {
             }
             Msg::Listing(l) => {
                 let (host, game) = (l.host, l.game.clone());
+                let closed = l.content.state == lobby_core::protocol::ListingState::Closed;
+                let mut fx = Vec::new();
+                if closed {
+                    fx = self.room_closed(host, &game);
+                }
                 let is_known = self.board.has(&host, &game);
                 let is_open = self.can_join(&l);
                 if self.board.apply(l) && self.is_friend(&host) {
                     let last = self.friends_games.insert(host, game.clone());
                     if !is_known && last != Some(game) && is_open {
-                        return self.notify(host, News::Hosting).into_iter().collect();
+                        fx.extend(self.notify(host, News::Hosting));
                     }
                 }
+                return fx;
             }
             Msg::Incoming(m) => return self.incoming(m),
             Msg::Tick(now) => {
@@ -2354,6 +2427,10 @@ impl Lobby {
                 outside,
                 lan,
             } => return self.outside_changed(token, outside, lan),
+            Msg::MatchFlags { token, rejoin } => return self.match_flags(token, rejoin),
+            Msg::RejoinSecs(secs) => return self.set_rejoin_secs(secs),
+            Msg::Rejoin => return self.rejoin_match(),
+            Msg::RejoinLoaded(offer) => return self.rejoin_loaded(offer.map(|o| *o)),
             Msg::BtmStarted(result) => return self.btm_started(result),
             Msg::BtmEnded(result) => return self.btm_ended(result),
             Msg::Follows(Ok(keys)) => {
@@ -3008,7 +3085,10 @@ impl Lobby {
             room: None,
             build,
             own_colors: false,
+            rejoin_secs: DEFAULT_REJOIN_SECS,
+            takes_rejoin: false,
         }));
+        fx.extend(self.end_rejoin());
         self.host_form = None;
         self.close_loader();
         self.map_picker = None;
@@ -3021,7 +3101,11 @@ impl Lobby {
             token,
             role: Role::Host,
         });
-        fx.push(Effect::AskOwnColors { token, program });
+        fx.push(Effect::AskOwnColors {
+            token,
+            program: program.clone(),
+        });
+        fx.push(Effect::AskMatchFlags { token, program });
         fx
     }
 
@@ -3228,6 +3312,9 @@ impl Lobby {
             mods_seen: None,
             ready_sent_at: 0,
             fallback: None,
+            launch: None,
+            returning: false,
+            addr_resends: 0,
         }));
         self.join_prompt = None;
         self.host_form = None;
@@ -3243,6 +3330,8 @@ impl Lobby {
             role: Role::Guest,
         }];
         fx.extend(self.room_mods_changed());
+        // another room: the seat in the last match is given up
+        fx.extend(self.end_rejoin());
         fx
     }
 
@@ -3271,6 +3360,8 @@ impl Lobby {
                     Ok(mut room) => {
                         // nobody is seated to be told
                         let _ = room.set_own_colors(h.own_colors);
+                        let kept = h.takes_rejoin.then_some(h.rejoin_secs);
+                        let _ = room.set_rejoin_secs(kept);
                         let fx = vec![Effect::HostListing {
                             game: room.game().to_string(),
                             content: room.listing(),
@@ -3289,6 +3380,11 @@ impl Lobby {
                     && net.outside.addr.port() == 0 =>
             {
                 Err(format!("no usable network address ({})", net.outside.addr))
+            }
+            (Session::Guest(g), Ok(net))
+                if g.token == token && g.phase == GuestPhase::Discovering && g.returning =>
+            {
+                return self.go_back(net);
             }
             (Session::Guest(g), Ok(net))
                 if g.token == token && g.phase == GuestPhase::Discovering =>
@@ -3481,6 +3577,8 @@ impl Lobby {
         let secret = h.secret.clone();
         let launch = host_launch(&plan, btm, game_dir, net, secret, mods, name, net_out);
         let token = h.token;
+        let mut launch = launch;
+        launch.rejoin_secs = h.takes_rejoin.then_some(h.rejoin_secs);
         let mut fx = host_changes(h.room.as_ref(), before, out);
         fx.push(Effect::StartHost {
             token,
@@ -3507,7 +3605,7 @@ impl Lobby {
                 }
             }
             Session::Guest(g) => {
-                if g.phase != GuestPhase::Discovering {
+                if g.phase != GuestPhase::Discovering && !g.returning {
                     fx.push(Effect::Send(vec![g.view.leave()]));
                 }
             }
@@ -3521,6 +3619,12 @@ impl Lobby {
         let btm_busy = self.btm != BtmState::Idle;
         let now = self.now;
         let is_blocked = self.is_blocked(&m.sender);
+        if matches!(m.message.body, lobby_core::protocol::Body::Closed) {
+            let closed = self.room_closed(m.sender, &m.message.game);
+            if !closed.is_empty() {
+                return closed;
+            }
+        }
         match &mut self.session {
             Session::Host(h) => {
                 let Some(room) = h.room.as_mut() else {
@@ -3542,9 +3646,15 @@ impl Lobby {
                 let was_guest = room.guest(&m.sender).is_some();
                 let before = room.listing();
                 let out = room.handle(m.sender, &m.message, now);
+                let heard = room.take_heard();
                 let new_request = !was_requesting && room.is_requesting(&m.sender);
                 let has_joined = !was_guest && room.guest(&m.sender).is_some();
                 let mut fx = host_changes(h.room.as_ref(), before, out);
+                if let Some(heard) = heard
+                    && self.btm == BtmState::Running
+                {
+                    fx.extend(returning::tell_btm(h, heard));
+                }
                 if let Some(left) = left
                     && btm_busy
                 {
@@ -3631,6 +3741,12 @@ impl Lobby {
                 fx
             }
             GuestEvent::Closed => {
+                if g.returning && !btm_busy {
+                    let mut fx = self.end_session();
+                    fx.extend(self.end_rejoin());
+                    self.notice = Some("The host closed the room.".into());
+                    return fx;
+                }
                 if btm_busy || g.phase == GuestPhase::Launched {
                     return Vec::new();
                 }
@@ -3687,11 +3803,13 @@ impl Lobby {
                     name,
                     net_out,
                     invite,
+                    rejoin: false,
                 };
                 if let Some(near) = near_invite {
                     g.fallback = Some(launch.clone());
                     launch.invite = near;
                 }
+                g.launch = Some(launch.clone());
                 let token = g.token;
                 self.btm = BtmState::Starting;
                 self.kill_requested = false;
@@ -3740,6 +3858,7 @@ impl Lobby {
             fx.extend(self.leave());
             self.notice = Some(why.into());
         }
+        fx.extend(self.tick_rejoin());
         if self.ticks.is_multiple_of(SLOW_TICKS) {
             if matches!(self.connection, Connection::Online(_)) {
                 fx.push(Effect::RelayStatus);
@@ -3849,6 +3968,7 @@ impl Lobby {
             && !self.kill_requested
             && matches!(&result, Ok(e) if e.outcome == Outcome::NeverStarted)
         {
+            g.launch = Some(launch.clone());
             self.btm = BtmState::Starting;
             return vec![Effect::RestartGuest(launch)];
         }
@@ -3861,6 +3981,8 @@ impl Lobby {
         }
         self.kill_requested = false;
         let left = self.left.take();
+        let kept = self.note_drop(&result);
+        let returning = matches!(&self.session, Session::Guest(g) if g.returning);
         let finished = match result {
             Ok(e) if e.outcome == Outcome::Stopped && left.is_some() => {
                 let (name, why) = left.unwrap_or_default();
@@ -3874,7 +3996,12 @@ impl Lobby {
             }
             Ok(e) => Finished {
                 outcome: Some(e.outcome),
-                text: e.outcome.text(),
+                text: match e.outcome {
+                    Outcome::NeverStarted if returning => {
+                        "You couldn't come back into the match.".into()
+                    }
+                    outcome => outcome.text(),
+                },
                 code: e.code,
                 lockstep: e.lockstep,
                 log: e.log,
@@ -3888,6 +4015,7 @@ impl Lobby {
             },
         };
         let mut fx = self.finish(finished);
+        fx.extend(kept);
         fx.extend(recent);
         fx
     }
@@ -3908,7 +4036,8 @@ impl Lobby {
                     finished.outcome,
                     None | Some(Outcome::Error) | Some(Outcome::NeverStarted)
                 );
-                if never_played {
+                // the others play on: a `leave` would have the host stop its btm
+                if never_played && !g.returning {
                     fx.push(Effect::Send(vec![
                         g.view.leave_because(Some(why_never_played(&finished))),
                     ]));
@@ -4055,6 +4184,7 @@ fn host_launch(
         mods,
         name: clean_name(&name),
         net_out,
+        rejoin_secs: None,
     }
 }
 

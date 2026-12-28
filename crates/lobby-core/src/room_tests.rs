@@ -326,6 +326,7 @@ fn host_only_messages_from_guests_are_dropped() {
             mods_rev: 0,
             started: false,
             own_colors: false,
+            rejoin: None,
         },
     ] {
         assert!(r.handle(a, &msg(body), 0).is_empty());
@@ -1039,6 +1040,7 @@ fn guest_ignores_strangers_and_stale_rooms() {
             mods_rev: 0,
             started: false,
             own_colors: false,
+            rejoin: None,
         })
     };
     assert_eq!(
@@ -1342,6 +1344,7 @@ fn an_accept_that_a_room_overtook_keeps_the_newer_invite() {
         mods_rev: 0,
         started: false,
         own_colors: false,
+        rejoin: None,
     });
     assert_eq!(g.handle(host, &room), Some(GuestEvent::RoomChanged));
     let accept = msg(Body::Accept {
@@ -1946,6 +1949,7 @@ fn a_guest_is_not_asked_by_an_older_host() {
         mods_rev: 0,
         started: false,
         own_colors: false,
+        rejoin: None,
     });
     view.handle(host, &room);
     assert!(!view.is_ready_asked());
@@ -2390,4 +2394,48 @@ fn the_plan_has_each_computers_ai() {
     let of: Vec<_> = plan.players.iter().map(|p| p.computer.clone()).collect();
     assert_eq!(of, [None, None, ai_of(1, "hard")], "open seats are dropped");
     assert_eq!(r.set_computer(1, None).unwrap_err(), RoomError::NotOpen);
+}
+
+#[test]
+fn the_room_says_how_long_a_seat_is_kept() {
+    let (mut room, host) = room(2);
+    let (guest, _) = join(&mut room, "a");
+    let out = room.set_rejoin_secs(Some(120)).unwrap();
+    assert!(matches!(
+        bodies_to(&out, &guest)[..],
+        [Body::Room {
+            rejoin: Some(120),
+            ..
+        }]
+    ));
+    assert!(room.set_rejoin_secs(Some(120)).unwrap().is_empty());
+    let mut view = GuestView::new(room.game(), host, guest);
+    assert_eq!(view.rejoin_secs(), None);
+    view.handle(host, &out[0].message);
+    assert_eq!(view.rejoin_secs(), Some(120));
+    room.set_rejoin_secs(Some(u32::MAX)).unwrap();
+    assert_eq!(room.rejoin_secs(), Some(3600));
+}
+
+#[test]
+fn only_a_seated_guests_address_is_heard_after_the_start() {
+    let (mut room, _) = room(2);
+    let (guest, _) = join(&mut room, "a");
+    send_addr(&mut room, guest);
+    assert_eq!(room.take_heard(), None, "not before the start");
+    get_ready(&mut room, guest);
+    room.start().unwrap();
+    send_addr(&mut room, key());
+    assert_eq!(room.take_heard(), None, "a stranger");
+    send_addr(&mut room, guest);
+    assert_eq!(room.take_heard().map(|h| h.from), Some(guest));
+    assert_eq!(room.take_heard(), None);
+    // the sender limit holds here too
+    let heard = (0..SENDER_BURST * 2)
+        .filter(|_| {
+            send_addr(&mut room, guest);
+            room.take_heard().is_some()
+        })
+        .count();
+    assert!(heard < SENDER_BURST as usize);
 }
