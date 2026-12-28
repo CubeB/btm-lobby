@@ -268,6 +268,8 @@ pub struct Room {
     /// Who may watch the match, and how many seconds behind.
     watch: Option<(Admit, u32)>,
     watchers: HashSet<PublicKey>,
+    /// Seated keys that have asked to watch the match, so their lobby is in it no more.
+    seated_asked: HashSet<PublicKey>,
     btm: String,
     invite: String,
     seats: Vec<Seat>,
@@ -325,6 +327,7 @@ impl Room {
             heard: None,
             watch: None,
             watchers: HashSet::new(),
+            seated_asked: HashSet::new(),
             btm: setup.btm,
             invite: setup.invite,
             seats,
@@ -433,6 +436,11 @@ impl Room {
 
     pub fn is_watching(&self, pubkey: &PublicKey) -> bool {
         self.watchers.contains(pubkey)
+    }
+
+    /// Whether a `leave` from this key is only a watcher's: it takes no seat and stops nothing.
+    pub fn leaves_as_watcher(&self, pubkey: &PublicKey) -> bool {
+        self.watchers.contains(pubkey) || self.seated_asked.contains(pubkey)
     }
 
     /// The `launch` of one watcher, whose btm may start now.
@@ -1106,6 +1114,9 @@ impl Room {
                     self.room_to(vec![from])
                 }
             }
+            // a player who was dropped and then asked to watch: the `leave` of that is no
+            // player's, and the others play on
+            Body::Leave { .. } if self.seated_asked.contains(&from) => Vec::new(),
             Body::Leave { .. } => {
                 self.guests.remove(&from);
                 self.clear_seat(i);
@@ -1146,6 +1157,10 @@ impl Room {
             RoomState::Started => {}
             RoomState::Open => return refuse(self, RefuseReason::Other),
             RoomState::Closed => return vec![self.to(vec![from], Body::Closed)],
+        }
+        // noted also when refused: a `leave` may follow either way
+        if self.seat_of(&from).is_some() {
+            self.seated_asked.insert(from);
         }
         let declined = self.declines.contains_key(&from);
         let Some((admit, delay)) = &self.watch else {

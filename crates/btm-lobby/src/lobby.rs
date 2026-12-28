@@ -3710,7 +3710,7 @@ impl Lobby {
                 // btm has no timeout of its own while waiting for players
                 let left = match (&m.message.body, room.guest(&m.sender)) {
                     (lobby_core::protocol::Body::Leave { why }, Some(g))
-                        if m.message.game == room.game() && !room.is_watching(&m.sender) =>
+                        if m.message.game == room.game() && !room.leaves_as_watcher(&m.sender) =>
                     {
                         Some((g.name.clone(), why.clone()))
                     }

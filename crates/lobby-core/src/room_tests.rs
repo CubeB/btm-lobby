@@ -2517,3 +2517,17 @@ fn a_watcher_asks_and_is_told_when_to_start() {
         Some(GuestEvent::Launch { slot: 0, .. })
     ));
 }
+
+#[test]
+fn a_dropped_player_who_asks_to_watch_leaves_no_seat_by_leaving() {
+    let (mut room, _) = room(2);
+    let (guest, _) = join(&mut room, "a");
+    get_ready(&mut room, guest);
+    room.start().unwrap();
+    let out = room.handle(guest, &watch(), 0);
+    assert!(matches!(bodies_to(&out, &guest)[..], [Body::Refuse { .. }]));
+    assert!(room.leaves_as_watcher(&guest));
+    let out = room.handle(guest, &msg(Body::Leave { why: None }), 0);
+    assert!(out.is_empty());
+    assert!(room.guest(&guest).is_some());
+}
