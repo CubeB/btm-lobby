@@ -15,6 +15,7 @@ use serde::Deserialize;
 use crate::interfaces::Interfaces;
 
 pub const RELEASES_URL: &str = "https://api.github.com/repos/ozgb/btm/releases?per_page=100";
+const RELEASE_PAGES: &str = "https://github.com/ozgb/btm/releases/tag/";
 /// The first release the lobby works with (docs/DESIGN.md 3).
 const OLDEST: (u64, u64, u64) = (0, 2, 0);
 /// When [`OLDEST`] was published. A manual run's tag has no version, so its date stands in for one.
@@ -118,6 +119,11 @@ pub(crate) fn tag_version(tag: &str) -> Option<(u64, u64, u64)> {
     };
     let v = (next()?, next()?, next()?);
     parts.next().is_none().then_some(v)
+}
+
+/// Whether both are version tags and `a` has the lower numbers.
+pub fn is_older_tag(a: &str, b: &str) -> bool {
+    matches!((tag_version(a), tag_version(b)), (Some(a), Some(b)) if a < b)
 }
 
 /// A tag with nothing after its numbers: not a prerelease.
@@ -260,6 +266,11 @@ pub(crate) fn agent_with(adjust: impl FnOnce(AgentConfig) -> AgentConfig) -> ure
         .timeout_recv_response(Some(Duration::from_secs(30)))
         .timeout_recv_body(Some(BODY_TIMEOUT));
     adjust(config).build().into()
+}
+
+/// The page of a btm release, with its notes.
+pub fn release_page(id: &str) -> String {
+    format!("{RELEASE_PAGES}{id}")
 }
 
 /// Asks GitHub for btm's releases. Unauthenticated, so GitHub learns this player's IP address:

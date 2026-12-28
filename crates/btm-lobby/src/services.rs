@@ -1038,6 +1038,10 @@ impl Services {
                 let result = blocking(builds::fetch_releases).await.map(Arc::new);
                 Some(Msg::Releases(result))
             }),
+            Effect::LookForBtm => Box::pin(async move {
+                let result = blocking(builds::fetch_releases).await.map(Arc::new);
+                Some(Msg::LookedForBtm(result))
+            }),
             Effect::ScanBuilds => {
                 let versions = self.inner.versions.clone();
                 Box::pin(async move {
