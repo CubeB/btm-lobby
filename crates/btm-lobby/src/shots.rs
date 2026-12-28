@@ -1449,6 +1449,34 @@ fn shots_of_mod_updates() {
     shot("mods-updates", "Rust", WIDE, &l);
 }
 
+#[test]
+#[ignore = "writes pictures to $BTM_LOBBY_SHOTS"]
+fn shots_of_taking_a_mod_down() {
+    let (mut l, me) = lobby("Vesper");
+    let mut versions = mods(&mut l);
+    // the first of them is the player's own
+    versions[0].author = me;
+    let fx = l.update(Msg::Mods(ModMsg::Refresh));
+    let token = fx.into_iter().find_map(|e| match e {
+        Effect::Mods(ModEffect::Catalog { token, .. }) => Some(token),
+        _ => None,
+    });
+    l.update(Msg::Mods(ModMsg::Catalog {
+        token: token.expect("a catalog query"),
+        result: Ok((Vec::new(), versions)),
+    }));
+    let mut rows = l.mod_rows().into_iter();
+    let mut row = rows.find(|r| r.label.author == Some(me)).unwrap();
+    row.readme = Some(README.into());
+    let open = ReadmeMsg::Open(Box::new(row));
+    l.update(Msg::Mods(ModMsg::Readme(open)));
+    shot("mod-page-own", "Rust", WIDE, &l);
+    l.update(Msg::Mods(ModMsg::AskWithdraw(Some("mod-1".into()))));
+    shot("mod-take-down", "Rust", WIDE, &l);
+    let narrow = Size::new(360.0, 640.0);
+    shot("mod-take-down-narrow", "Rust", narrow, &l);
+}
+
 /// The line about newer versions leads to them.
 #[test]
 fn the_line_about_updates_opens_the_installed_mods() {

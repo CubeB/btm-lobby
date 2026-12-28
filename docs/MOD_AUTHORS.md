@@ -158,7 +158,13 @@ The mod is published under your lobby identity. Players see mods by people they 
 
 Players who have the mod then see "Update to" the new version. Nothing updates by itself, and a room keeps the exact version its host chose. So leave old versions where they are: don't delete the repository, rewrite its history or replace a release's files, apart from the README.
 
-The lobby can't withdraw a published mod.
+### Take it down
+
+Open your mod's page in the lobby and press **Take down**. After a question it is gone from every player's list of mods, and nobody is offered an update to it.
+
+It can't take back what others have. Players who installed the mod keep it, and a game or a mod pack that uses it still works, also for a player who has to download it first, for as long as the files are where you published them. Lobbies up to 0.4.4 still list the mod. To bring it back, publish it again with the same mod id.
+
+If you gave your mod a new name and published it under a new mod id, both are listed: take the old one down.
 
 ### Votes and comments
 

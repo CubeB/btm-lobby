@@ -3194,10 +3194,12 @@ fn publish_form<'a>(lobby: &Lobby, f: &'a PublishForm, narrow: bool) -> Element<
         .publish_updates()
         .filter(|_| f.by_hand || f.changes_id)
     {
-        col = col.push(text(format!(
-            "This updates your mod {}.",
-            old.title.trim_end()
-        )));
+        let title = old.title.trim_end();
+        col = col.push(text(if old.is_withdrawn {
+            format!("This lists your mod {title} again, which you took down.")
+        } else {
+            format!("This updates your mod {title}.")
+        }));
     }
     if let Some(warning) = lobby.publish_warning() {
         col = col.push(text(warning).style(text::warning));
@@ -3261,6 +3263,10 @@ fn topic_choice(f: &PublishForm) -> Element<'static, Msg> {
 fn publish_as<'a>(lobby: &Lobby, f: &PublishForm) -> Element<'a, Msg> {
     let id = &f.mod_id;
     let says = match lobby.publish_updates() {
+        Some(old) if old.is_withdrawn => {
+            let title = old.title.trim_end();
+            format!("Lists your mod {title} again, which you took down (id {id})")
+        }
         Some(old) => format!("Updates your mod {} (id {id})", old.title.trim_end()),
         None if lobby.knows_own_mods() => format!("New mod, with the id {id}"),
         None => format!("Published with the id {id}"),

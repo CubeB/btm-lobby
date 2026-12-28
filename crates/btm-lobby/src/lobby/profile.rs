@@ -98,7 +98,7 @@ impl Profile {
 #[derive(Debug)]
 pub(super) struct Trail {
     pub(super) from: Page,
-    profiles: Vec<Profile>,
+    pub(super) profiles: Vec<Profile>,
 }
 
 impl Default for Trail {
