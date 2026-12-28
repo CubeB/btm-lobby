@@ -10,6 +10,7 @@ use std::net::SocketAddrV4;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use btm_lobby::btm_config::{BtmSettings, Value, parse_schema};
 use btm_lobby::builds::{Asset, Installed, Release};
 use btm_lobby::colors::Hsl;
 use btm_lobby::fetch::ModFetch;
@@ -1201,6 +1202,17 @@ fn shots_of_people_mods_and_settings() {
     l.update(Msg::Tab(Tab::Settings));
     shot("settings", "Frost", Size::new(860.0, 900.0), &l);
     shot("settings-narrow", "Rust", Size::new(360.0, 640.0), &l);
+    let schema = r#"{"schema": 1, "settings": [
+        {"key": "size", "label": "Match size", "help": "The size matches run at.", "type": "size", "default": "640x480", "min": "640x480", "max": "7680x4320", "choices": ["native"]},
+        {"key": "graphics_card", "label": "Graphics card", "help": "On a PC with two: display runs btm on the one that shows the screen, fast on the fastest, for mods with heavy shaders.", "type": "choice", "default": "display", "choices": ["display", "fast"]},
+        {"key": "gpu_renderer", "label": "GPU renderer", "help": "Draw the game on the graphics adapter.", "type": "bool", "default": false}]}"#;
+    l.update(Msg::BtmSettings(Ok(BtmSettings {
+        path: "/home/me/.config/btm/btm-config.toml".into(),
+        settings: parse_schema(schema).unwrap(),
+        values: [("graphics_card".to_string(), Value::Text("fast".into()))].into(),
+        in_file: ["graphics_card".to_string()].into(),
+    })));
+    shot("settings-btm", "Frost", Size::new(860.0, 1300.0), &l);
 }
 
 /// A lobby with one installed mod for each of `names`, all of which have a newer version.

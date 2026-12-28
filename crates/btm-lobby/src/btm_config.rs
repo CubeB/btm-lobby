@@ -30,6 +30,11 @@ pub enum Kind {
         max: (u32, u32),
         choices: Vec<String>,
     },
+    /// One of `choices`.
+    Choice {
+        default: String,
+        choices: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,7 +93,9 @@ impl Kind {
     pub fn default_value(&self) -> Value {
         match self {
             Kind::Bool { default } => Value::Bool(*default),
-            Kind::Size { default, .. } => Value::Text(default.clone()),
+            Kind::Size { default, .. } | Kind::Choice { default, .. } => {
+                Value::Text(default.clone())
+            }
         }
     }
 
@@ -114,6 +121,12 @@ impl Kind {
                     why.push_str(c);
                 }
                 Err(why)
+            }
+            (Kind::Choice { choices, .. }, Value::Text(t)) => {
+                if choices.contains(t) {
+                    return Ok(());
+                }
+                Err(choices.join(" or "))
             }
             _ => Err("the wrong type".into()),
         }
@@ -149,6 +162,10 @@ enum EntryKind {
         #[serde(default)]
         choices: Vec<String>,
     },
+    Choice {
+        default: String,
+        choices: Vec<String>,
+    },
 }
 
 /// Reads what `--config-schema` printed. Settings of a type this lobby doesn't know are left out, as
@@ -181,6 +198,12 @@ pub fn parse_schema(json: &str) -> Result<Vec<Setting>, String> {
                         max: size(&max)?,
                         choices,
                     },
+                    EntryKind::Choice { default, choices } => {
+                        if !choices.contains(&default) {
+                            return None;
+                        }
+                        Kind::Choice { default, choices }
+                    }
                 },
                 key: e.key,
                 label: e.label,
@@ -335,6 +358,38 @@ mod tests {
             assert!(s.kind.check(&text(bad)).is_err(), "{bad:?}");
         }
         assert!(s.kind.check(&Value::Bool(true)).is_err());
+    }
+
+    #[test]
+    fn a_choice_is_one_of_its_values() {
+        let schema = r#"{"schema": 1, "settings": [
+            {"key": "graphics_card", "label": "Graphics card", "help": "h", "type": "choice",
+             "default": "display", "choices": ["display", "fast"]},
+            {"key": "bad", "label": "Bad", "type": "choice", "default": "c", "choices": ["a", "b"]}]}"#;
+        let s = parse_schema(schema).unwrap();
+        assert_eq!(s.len(), 1, "a default that isn't a choice");
+        assert_eq!(s[0].kind.default_value(), text("display"));
+        assert_eq!(s[0].kind.check(&text("fast")), Ok(()));
+        assert_eq!(
+            s[0].kind.check(&text("Fast")),
+            Err("display or fast".into())
+        );
+        assert!(s[0].kind.check(&Value::Bool(true)).is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("btm-config.toml");
+        save(&path, &[("graphics_card".into(), Some(text("fast")))]).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "graphics_card = \"fast\"\n"
+        );
+        let values = |s| read(&path, s).unwrap().values;
+        assert_eq!(
+            values(s.clone()),
+            [("graphics_card".to_string(), text("fast"))].into()
+        );
+        fs::write(&path, "graphics_card = \"slow\"\n").unwrap();
+        assert!(values(s).is_empty());
     }
 
     #[test]

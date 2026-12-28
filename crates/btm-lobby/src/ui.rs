@@ -2621,6 +2621,15 @@ fn btm_setting<'a>(lobby: &Lobby, s: &'a Setting) -> Element<'a, Msg> {
             }
             line.into()
         }
+        (Kind::Choice { choices, .. }, Value::Text(t)) => row![
+            text(s.label.as_str()),
+            pick_list(choices.as_slice(), Some(t.clone()), move |v| {
+                Msg::BtmSetting(key.clone(), Value::Text(v))
+            }),
+        ]
+        .spacing(GAP)
+        .align_y(Alignment::Center)
+        .into(),
         (_, v) => checkbox(*v == Value::Bool(true))
             .label(s.label.as_str())
             .on_toggle(move |on| Msg::BtmSetting(key.clone(), Value::Bool(on)))
