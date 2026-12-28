@@ -809,7 +809,10 @@ pub fn github_link<'a, M: Clone + 'a>(repo: String, press: M) -> Element<'a, M> 
 }
 
 /// Says this while the pointer is on `of`.
-pub fn hint<'a, M: 'a>(of: impl Into<Element<'a, M>>, says: &'static str) -> Element<'a, M> {
+pub fn hint<'a, M: 'a>(
+    of: impl Into<Element<'a, M>>,
+    says: impl text::IntoFragment<'a>,
+) -> Element<'a, M> {
     let says = container(small(says)).padding([4, 8]).style(note);
     tooltip(of, says, tooltip::Position::Bottom).into()
 }

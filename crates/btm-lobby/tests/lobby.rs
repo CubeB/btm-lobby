@@ -9724,7 +9724,7 @@ fn updates_by(ann: &Identity, mods: &[(&str, &InstalledMod, &InstalledMod)]) -> 
 }
 
 /// The newest version each mod of the game can be updated to.
-fn newer(l: &Lobby) -> Vec<Option<Digest>> {
+fn newer_in_game(l: &Lobby) -> Vec<Option<Digest>> {
     let rows = l.room_mod_rows().into_iter();
     rows.map(|r| r.newer.map(|n| n.digest)).collect()
 }
@@ -9752,10 +9752,10 @@ fn the_host_updates_all_mods_of_the_room_in_one_change() {
         w.send(gk, m);
     }
     assert_eq!(
-        newer(w.get(&hk)),
+        newer_in_game(w.get(&hk)),
         [Some(keys2.digest), None, Some(cobs2.digest)]
     );
-    assert_eq!(newer(w.get(&gk)), [None; 3], "only the host");
+    assert_eq!(newer_in_game(w.get(&gk)), [None; 3], "only the host");
     w.take(&gk);
     w.send(gk, Msg::Mods(ModMsg::Update(None)));
     assert!(w.take(&gk).is_empty());
@@ -9800,7 +9800,7 @@ fn the_host_updates_all_mods_of_the_room_in_one_change() {
     assert_eq!(digests(w.get(&gk)), new);
     let mods = w.get(&hk).room_mods().unwrap();
     assert_eq!(mods[0].settings["speed"], "7", "the settings stay");
-    assert_eq!(newer(w.get(&hk)), [None; 3]);
+    assert_eq!(newer_in_game(w.get(&hk)), [None; 3]);
 }
 
 #[test]
@@ -9826,7 +9826,7 @@ fn one_mod_of_the_form_is_updated_without_the_settings_it_lost() {
     assert_eq!(digests(&l), [cobs.digest, keys.digest], "it was cancelled");
 
     // it is here now, so there is nothing to ask
-    assert_eq!(newer(&l), [Some(cobs2.digest), Some(keys2.digest)]);
+    assert_eq!(newer_in_game(&l), [Some(cobs2.digest), Some(keys2.digest)]);
     l.update(Msg::Mods(ModMsg::Update(Some(keys.digest))));
     assert!(l.mod_prompt().is_none());
     assert_eq!(digests(&l), [cobs.digest, keys2.digest]);

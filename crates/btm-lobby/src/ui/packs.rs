@@ -149,7 +149,7 @@ fn question(lobby: &Lobby) -> Option<Element<'static, Msg>> {
     Some(column![text(says), answers].spacing(GAP).into())
 }
 
-/// Loading saved mods into the game, and saving the game's own.
+/// Playing the mods of a recent match again, or the question before the game's mods are replaced.
 pub(super) fn game_packs(lobby: &Lobby, edit: bool) -> Option<Element<'_, Msg>> {
     let asked = matches!(lobby.pack_question(), Some(Question::Load(_)));
     if edit
@@ -158,33 +158,37 @@ pub(super) fn game_packs(lobby: &Lobby, edit: bool) -> Option<Element<'_, Msg>> 
     {
         return Some(q);
     }
-    let mods = lobby.room_mods().unwrap_or_default();
-    let saved = !lobby.packs().is_empty() || !lobby.recent_mods().is_empty();
-    let mut load = row![].spacing(GAP * 2.0).align_y(Alignment::Center);
-    if edit && saved {
-        load = load.push(quiet("Load pack").on_press(act(PackMsg::OpenLoader)));
-    }
     let recent: Vec<RecentOpt> = (0..lobby.recent_mods().len())
         .map(|i| RecentOpt {
             at: i,
             label: recent_label(lobby, i),
         })
         .collect();
-    if edit && !recent.is_empty() {
+    (edit && !recent.is_empty()).then(|| {
         let pick = pick_list(recent, None::<RecentOpt>, |r| {
             act(PackMsg::Pick(Source::Recent(r.at)))
         });
-        load = load.push(pick.placeholder("Play the same mods as…").width(280));
-    }
-    let mut save = row![].spacing(GAP * 2.0).align_y(Alignment::Center);
-    if !mods.is_empty() {
-        save = save
-            .push(bookmark(lobby, mods, ModsOf::Game))
-            .push(quiet("Save as pack").on_press(act(PackMsg::SaveGame)));
-    }
-    let load = (edit && saved).then(|| load.wrap());
-    let save = (!mods.is_empty()).then(|| save.wrap());
-    (load.is_some() || save.is_some()).then(|| column![].push(load).push(save).spacing(GAP).into())
+        pick.placeholder("Play the same mods as…").width(280).into()
+    })
+}
+
+/// Opens the packs and recent matches to load, when there are any.
+pub(super) fn load_button(lobby: &Lobby) -> Option<Element<'static, Msg>> {
+    let saved = !lobby.packs().is_empty() || !lobby.recent_mods().is_empty();
+    saved.then(|| quiet("Load pack").on_press(act(PackMsg::OpenLoader)).into())
+}
+
+/// Saving the game's mods, when it has any.
+pub(super) fn save_game(lobby: &Lobby) -> Option<Element<'static, Msg>> {
+    let mods = lobby.room_mods().filter(|m| !m.is_empty())?;
+    let mark = match lobby.bookmarked(mods) {
+        // the name can be longer than the line has room for
+        Some(p) => theme::hint(theme::bookmarked("Bookmarked".into()), p.name.clone()),
+        None => theme::bookmark(act(PackMsg::Bookmark(ModsOf::Game))),
+    };
+    let save = quiet("Save as pack").on_press(act(PackMsg::SaveGame));
+    let line = row![mark, save].spacing(GAP * 2.0);
+    Some(line.align_y(Alignment::Center).into())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

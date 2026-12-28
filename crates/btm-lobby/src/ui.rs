@@ -540,7 +540,7 @@ fn rules(lobby: &Lobby, narrow: bool) -> Element<'_, Msg> {
         let rule = join_rule_picker(h.join_rule, Msg::JoinRule);
         parts.push(theme::field("Who can join", "", rule, narrow));
     }
-    parts.push(theme::list_field("Mods", room_mods(lobby), narrow));
+    parts.push(theme::list_field("Mods", room_mods(lobby, narrow), narrow));
     parts.push(theme::field(
         "Banned units",
         "",
@@ -1123,7 +1123,7 @@ fn host_form<'a>(lobby: &'a Lobby, form: &'a HostForm, narrow: bool) -> Element<
             join_rule_picker(form.join_rule, Msg::HostJoinRule),
             narrow,
         ),
-        theme::list_field("Mods", room_mods(lobby), narrow),
+        theme::list_field("Mods", room_mods(lobby, narrow), narrow),
         theme::field("Banned units", "", banned_units(lobby), narrow),
         theme::field("btm version", "", btm_chooser(lobby, form), narrow),
     ]);
@@ -1144,7 +1144,7 @@ fn host_form<'a>(lobby: &'a Lobby, form: &'a HostForm, narrow: bool) -> Element<
 
 fn single_form<'a>(lobby: &'a Lobby, form: &'a HostForm, narrow: bool) -> Element<'a, Msg> {
     let fields = column![
-        theme::field("Mods", "", room_mods(lobby), narrow),
+        theme::field("Mods", "", room_mods(lobby, narrow), narrow),
         theme::field("btm version", "", btm_chooser(lobby, form), narrow),
     ]
     .spacing(PAD);
@@ -3459,7 +3459,7 @@ impl fmt::Display for ModOpt {
 }
 
 /// The mods of the host form or the room, in load order.
-fn room_mods(lobby: &Lobby) -> Element<'_, Msg> {
+fn room_mods(lobby: &Lobby, narrow: bool) -> Element<'_, Msg> {
     let edit = lobby.can_edit_mods();
     let rows = lobby.room_mod_rows();
     let mut col = column![].spacing(PAD);
@@ -3469,27 +3469,40 @@ fn room_mods(lobby: &Lobby) -> Element<'_, Msg> {
         .iter()
         .any(|r| !r.label.followed && !lobby.is_local(&r.label.digest));
     // above the list, so that they stay in place however many mods there are
-    if edit {
-        // the form is still there on the way back
-        let browse = button("Browse mods").on_press(Msg::Tab(Tab::Mods));
-        let none = (count == 0).then(|| small("None yet"));
+    let change = edit.then(|| {
         let outdated = rows.iter().filter(|r| r.newer.is_some()).count();
         let update = (outdated > 0).then(|| {
             button(text(format!("Update all ({outdated})")))
                 .style(button::accept)
                 .on_press(act(ModMsg::Update(None)))
         });
-        col = col.push(
-            row![browse.style(button::accept)]
-                .push(update)
-                .push(none)
-                .spacing(GAP * 2.0)
-                .align_y(Alignment::Center)
-                .wrap(),
-        );
-    }
+        // the form is still there on the way back
+        let browse = button("Browse mods")
+            .style(button::outlined)
+            .on_press(Msg::Tab(Tab::Mods));
+        row![]
+            .push(update)
+            .push(browse)
+            .push(packs::load_button(lobby))
+            .push((count == 0).then(|| small("None yet")))
+            .spacing(GAP * 2.0)
+            .align_y(Alignment::Center)
+            .wrap()
+    });
+    let save = packs::save_game(lobby);
+    let controls = change.is_some() || save.is_some();
+    col = col.push(controls.then(|| -> Element<'_, Msg> {
+        if narrow {
+            return column![].push(change).push(save).spacing(GAP).into();
+        }
+        row![container(column![].push(change)).width(Fill)]
+            .push(save)
+            .spacing(GAP * 2.0)
+            .align_y(Alignment::Center)
+            .into()
+    }));
     let packs = packs::game_packs(lobby, edit);
-    let controls = edit || packs.is_some();
+    let controls = controls || packs.is_some();
     let problem = lobby.room_mods_problem();
     col = col.push(packs);
     if controls && (count > 0 || problem.is_some()) {

@@ -1501,6 +1501,9 @@ fn shots_of_mod_updates() {
     pass(&mut pair, 0, Msg::Packs(PackMsg::Saved(vec![pack], None)));
     pass(&mut pair, 0, Msg::Packs(PackMsg::SaveGame));
     shot("room-save-pack", "Rust", WIDE, &pair[0].0);
+    pass(&mut pair, 0, Msg::Packs(PackMsg::CloseSave));
+    shot("room-bookmarked", "Rust", WIDE, &pair[0].0);
+    pass(&mut pair, 0, Msg::Packs(PackMsg::SaveGame));
     let name = "Friday four-way".to_string();
     pass(&mut pair, 0, Msg::Packs(PackMsg::Name(name)));
     shot("room-replace-pack", "Rust", WIDE, &pair[0].0);
