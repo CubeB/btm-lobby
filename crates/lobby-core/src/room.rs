@@ -1844,9 +1844,15 @@ impl GuestView {
     }
 
     /// My outside address, and mine on the host's network if I may be on it, which the host
-    /// gets only once it has seated me.
+    /// gets only once it has seated me. A watcher's goes once it has the mods, since the host
+    /// answers it with `launch`.
     pub fn set_addr(&self, addr: &str, lan: Option<SocketAddrV4>) -> Option<Outgoing> {
-        matches!(self.status, GuestStatus::Seated | GuestStatus::Watching).then(|| {
+        let ready = match self.status {
+            GuestStatus::Seated => true,
+            GuestStatus::Watching => self.is_mods_ready(),
+            _ => false,
+        };
+        ready.then(|| {
             self.to_host(Body::Addr {
                 addr: addr.to_string(),
                 lan: lan.map(|a| a.to_string()),

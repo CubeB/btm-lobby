@@ -2531,3 +2531,23 @@ fn a_dropped_player_who_asks_to_watch_leaves_no_seat_by_leaving() {
     assert!(out.is_empty());
     assert!(room.guest(&guest).is_some());
 }
+
+#[test]
+fn a_watcher_without_the_mods_sends_no_address() {
+    let host = key();
+    let mut view = GuestView::new(GAME, host, key());
+    view.watch("Wren", BTM);
+    let watching = msg(Body::Watching {
+        invite: "BTM-0000".into(),
+        map: "Lava Run".into(),
+        commander_death: false,
+        mods: Some(vec![RoomMod::new(Digest([7; 32]))]),
+        mods_rev: 1,
+        delay: 0,
+    });
+    assert_eq!(view.handle(host, &watching), Some(GuestEvent::Watching));
+    // an address that moves while the mods download must not have the host send `launch`
+    assert!(view.set_addr("198.51.100.4:5000", None).is_none());
+    assert!(view.set_watch_mods_ready());
+    assert!(view.set_addr("198.51.100.4:5000", None).is_some());
+}
