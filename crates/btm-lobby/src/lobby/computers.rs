@@ -9,11 +9,42 @@ use lobby_core::protocol::SeatComputer;
 use lobby_core::text::clean_text;
 
 use super::{Effect, HostPhase, Lobby, Session};
+use crate::manifest::{Manifest, SettingKind};
 
 /// btm's own AI, without and with a mod that changes it.
 const OWN_LABELS: [&str; 2] = ["Computer", "Computer (mod)"];
 /// The mod's name, its version, its digest.
 const MOST_DETAILS: u8 = 3;
+/// The longest match text btm takes for a match between people, in bytes.
+const MATCH_TEXT_MAX: usize = 4096;
+
+/// btm's line of the match text for an AI. The player's number, 0 to 9, isn't known before the
+/// start, but always has one digit.
+fn computer_line(place: usize, name: &str) -> String {
+    format!("player0.computer {place} {name}\n")
+}
+
+/// btm's lines of the match text for a set of mods (its spec 4.8), with zeros for the set's
+/// digest, which only btm knows.
+fn mod_lines<'a>(mods: impl Iterator<Item = (&'a RoomMod, &'a Manifest)>) -> String {
+    let (mut lines, mut settings) = (String::new(), String::new());
+    for (i, (m, manifest)) in mods.enumerate() {
+        lines += &format!("mod {}\n", m.digest);
+        for s in &manifest.settings {
+            let Some(value) = m.settings.get(&s.name) else {
+                continue;
+            };
+            let value = match (&s.kind, value.parse::<i32>()) {
+                (SettingKind::Int { .. }, Ok(n)) => n.to_string(),
+                _ => value.clone(),
+            };
+            if value != s.kind.default_text() {
+                settings += &format!("mod_setting {} {} {value}\n", i + 1, s.name);
+            }
+        }
+    }
+    format!("{lines}{settings}mod_set {}\n", "0".repeat(64))
+}
 
 /// An AI to choose for a computer's seat, and how it is shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,6 +178,33 @@ impl Lobby {
             .collect()
     }
 
+    /// Why btm would find the match text too long with the AIs of the seats, which its check of
+    /// the mods alone doesn't see. The rest of the text isn't counted.
+    pub(super) fn computers_problem(&self) -> Option<String> {
+        let mods = self.room_mods()?;
+        let chosen = self.seats().iter().filter_map(|s| s.computer.as_ref());
+        let computers: usize = chosen
+            .filter_map(|c| {
+                let at = mods.iter().position(|m| m.digest == c.digest)?;
+                Some(computer_line(at + 1, &c.name).len())
+            })
+            .sum();
+        if computers == 0 {
+            return None;
+        }
+        let installed = mods.iter().filter_map(|m| {
+            let i = self.installed_mod(&m.digest)?;
+            Some((m, &*i.manifest))
+        });
+        let bytes = mod_lines(installed).len() + computers;
+        (bytes > MATCH_TEXT_MAX).then(|| {
+            "btm would refuse this match: the mods, their settings and the AIs of the computer \
+             players are too many for a match between people. Remove a mod, or give a computer \
+             player btm's own AI."
+                .into()
+        })
+    }
+
     pub(super) fn set_computer(&mut self, slot: u8, computer: Option<SeatComputer>) -> Vec<Effect> {
         if !self
             .computer_choices()
@@ -176,5 +234,44 @@ impl Lobby {
                 Some((c.clone(), new.digest))
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manifest::read_checked;
+
+    #[test]
+    fn the_lines_of_the_match_text_are_btms() {
+        let json = r#"{"format": 1, "name": "A", "version": "1", "parts": [], "settings": [
+            {"name": "n", "type": "int", "default": 3, "min": -5, "max": 10},
+            {"name": "same", "type": "int", "default": 3, "min": 0, "max": 10},
+            {"name": "on", "type": "bool", "default": true},
+            {"name": "mode", "type": "choice", "default": "a", "choices": ["a", "b c"]}]}"#;
+        let manifest = read_checked(json.as_bytes()).unwrap();
+        let of = |c: &str, settings: &[(&str, &str)]| RoomMod {
+            digest: c.repeat(64).parse().unwrap(),
+            settings: settings
+                .iter()
+                .map(|(n, v)| (n.to_string(), v.to_string()))
+                .collect(),
+            bans: Vec::new(),
+        };
+        let mods = [
+            of("a", &[]),
+            of(
+                "b",
+                &[("mode", "b c"), ("n", "007"), ("on", "0"), ("same", "03")],
+            ),
+        ];
+        let (a, b, zeros) = ("a".repeat(64), "b".repeat(64), "0".repeat(64));
+        assert_eq!(
+            mod_lines(mods.iter().map(|m| (m, &manifest))),
+            format!(
+                "mod {a}\nmod {b}\nmod_setting 2 n 7\nmod_setting 2 on 0\nmod_setting 2 mode b c\nmod_set {zeros}\n"
+            )
+        );
+        assert_eq!(computer_line(12, "hard"), "player0.computer 12 hard\n");
     }
 }

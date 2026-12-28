@@ -2579,6 +2579,33 @@ fn ais_of_mods_with_one_name_are_told_apart() {
 }
 
 #[test]
+fn ais_that_make_the_match_text_too_long_hold_the_start() {
+    let raider = ai_mod("Raider", "1", &[("a", "Short"), ("bb", "Longer")], "");
+    let others: Vec<InstalledMod> = (0..57).map(|i| a_mod(&format!("M{i}"), "1")).collect();
+    let mods: Vec<&InstalledMod> = std::iter::once(&raider).chain(&others).collect();
+    let (mut w, hk, gk) = with_ai_mods(&mods);
+    w.take(&hk);
+    for pk in [hk, gk] {
+        w.send(pk, takes_ais(true));
+        w.send(pk, scanned(&mods));
+        takes_mods(&mut w, pk);
+    }
+    readies(&mut w, gk);
+    assert_eq!(w.get(&hk).check_start(), Ok(()));
+    // 58 lines of 69 bytes, one of 73 and one of 21: 4096 in all
+    w.send(hk, Msg::SeatComputer(2, ai_of(&raider, "a")));
+    assert_eq!(w.get(&hk).check_start(), Ok(()));
+    w.send(hk, Msg::SeatComputer(2, ai_of(&raider, "bb")));
+    let why = w.get(&hk).check_start().unwrap_err();
+    assert!(why.contains("AIs of the computer players"), "{why}");
+    w.take(&hk);
+    w.send(hk, Msg::Start);
+    assert!(!kinds(&w.take(&hk)).contains(&"start-host"));
+    w.send(hk, Msg::SeatComputer(2, None));
+    assert_eq!(w.get(&hk).check_start(), Ok(()));
+}
+
+#[test]
 fn a_computers_ai_goes_with_its_mod_and_stays_in_a_newer_version() {
     let one = ai_mod("Keys", "1", &[("easy", "Easy"), ("old", "Old")], "");
     let two = ai_mod("Keys", "2", &[("easy", "Easy")], "");
