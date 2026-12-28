@@ -42,7 +42,8 @@ use lobby_core::marks::{MarkChange, ModKey, ModMark, Subject, Vote, What};
 use lobby_core::mods::{Digest, ModDraft, ModListing, ModVersion, PartSources, RoomMod, Topic};
 use lobby_core::packs::{PackBody, PackKey, PublishedPack};
 use lobby_core::protocol::{
-    Body, Build, Incoming, Listing, ListingContent, ListingState, Message, Rgb, SeatKind, Side,
+    Body, Build, Incoming, Listing, ListingContent, ListingState, Message, Rgb, SeatComputer,
+    SeatKind, Side,
 };
 use lobby_core::room::DECLINES_MAX;
 use lobby_core::settings::BtmConfig;
@@ -2400,6 +2401,224 @@ fn a_computer_that_a_mod_changes_says_so() {
         w.send(hk, Msg::Mods(ModMsg::Remove(0)));
         assert_eq!(label(&w, &hk), "Computer");
     }
+}
+
+/// A mod that offers AIs, each a name and a title, and does `more`.
+fn ai_mod(name: &str, version: &str, ais: &[(&str, &str)], more: &str) -> InstalledMod {
+    let digest = sha256(b"part");
+    let ais: Vec<String> = ais
+        .iter()
+        .map(|(name, title)| format!(r#"{{"name": "{name}", "title": "{title}"}}"#))
+        .collect();
+    let json = format!(
+        r#"{{"format": 1, "name": "{name}", "version": "{version}", "parts": [{{"kind": "lua", "name": "a.lua", "digest": "{digest}"}}],
+            "computers": [{}], "hooks": [{{"hook": "ComputerTurn", "part": "a.lua"}}{more}]}}"#,
+        ais.join(", ")
+    );
+    InstalledMod {
+        digest: sha256(json.as_bytes()),
+        manifest: Arc::new(btm_lobby::manifest::read_checked(json.as_bytes()).unwrap()),
+    }
+}
+
+fn ai_of(m: &InstalledMod, name: &str) -> Option<SeatComputer> {
+    Some(SeatComputer {
+        digest: m.digest,
+        name: name.into(),
+    })
+}
+
+/// A btm that gives each computer player an AI, or one from before that.
+fn takes_ais(on: bool) -> Msg {
+    let (key, hook) = if on {
+        (r#", "computers""#, r#""ComputerTurn""#)
+    } else {
+        ("", "")
+    };
+    let json = format!(
+        r#"{{"schema": 1, "format": 1, "requires": {{}}, "options": {{}}, "keys": ["format", "name", "version", "parts", "settings", "hooks"{key}], "imports": [], "hooks": [{hook}], "replaces": []}}"#
+    );
+    Msg::Mods(ModMsg::Support {
+        program: BTM.into(),
+        result: Ok(Some(Interfaces::parse(&json).unwrap())),
+    })
+}
+
+/// A host and a guest with these mods in the room, which the guest doesn't have yet, and a
+/// computer in the last of 3 seats.
+fn with_ai_mods(mods: &[&InstalledMod]) -> (World, PublicKey, PublicKey) {
+    let (mut w, hk, gk) = seated();
+    w.send(hk, Msg::AddComputer(2));
+    w.send(hk, scanned(mods));
+    for m in mods {
+        w.send(hk, Msg::Mods(ModMsg::Add(m.digest)));
+    }
+    w.send(hk, takes_ais(true));
+    (w, hk, gk)
+}
+
+fn ai_choices(w: &World, pk: &PublicKey) -> Vec<String> {
+    let row = w.get(pk).seat_rows().remove(2);
+    row.computers.iter().map(ToString::to_string).collect()
+}
+
+fn seat_label(w: &World, pk: &PublicKey) -> String {
+    w.get(pk).seat_rows().remove(2).label
+}
+
+#[test]
+fn the_host_chooses_the_ai_of_a_computers_seat() {
+    let raider = ai_mod(
+        "Raider",
+        "1",
+        &[("easy", "Raid (Easy)"), ("hard", "Raid (Hard)")],
+        "",
+    );
+    let swarm = ai_mod("Swarm", "1", &[("swarm", "Swarm")], "");
+    let (mut w, hk, gk) = with_ai_mods(&[&raider, &swarm]);
+    let all = ["Computer", "Raid (Easy)", "Raid (Hard)", "Swarm"];
+    assert_eq!(ai_choices(&w, &hk), all);
+    assert!(ai_choices(&w, &gk).is_empty());
+    let rows = w.get(&hk).seat_rows();
+    assert!(rows[..2].iter().all(|r| r.computers.is_empty()), "people");
+    assert_eq!(seat_label(&w, &hk), "Computer", "not (mod)");
+
+    w.send(gk, Msg::SeatComputer(2, ai_of(&swarm, "swarm")));
+    w.send(hk, Msg::SeatComputer(2, ai_of(&swarm, "hard")));
+    assert_eq!(w.get(&hk).seats()[2].computer, None);
+    w.send(hk, Msg::SeatComputer(2, ai_of(&raider, "hard")));
+    assert_eq!(seat_label(&w, &hk), "Raid (Hard)");
+    assert_eq!(seat_label(&w, &gk), "hard", "it doesn't have the mod yet");
+    w.send(gk, scanned(&[&raider]));
+    assert_eq!(seat_label(&w, &gk), "Raid (Hard)");
+    let listed = w.get(&gk).games()[0].content.seats[2].computer.clone();
+    assert_eq!(listed, ai_of(&raider, "hard"));
+
+    w.send(hk, Msg::SeatComputer(2, None));
+    assert_eq!(seat_label(&w, &gk), "Computer");
+}
+
+#[test]
+fn there_is_no_choice_of_ai_without_such_a_mod_or_btm() {
+    let raider = ai_mod("Raider", "1", &[("easy", "Easy")], "");
+    let (mut w, hk, _) = with_ai_mods(&[&a_mod("Speed", "1")]);
+    assert!(ai_choices(&w, &hk).is_empty());
+    w.send(hk, scanned(&[&raider]));
+    w.send(hk, Msg::Mods(ModMsg::Add(raider.digest)));
+    assert_eq!(ai_choices(&w, &hk), ["Computer", "Easy"]);
+    w.send(hk, takes_ais(false));
+    assert!(ai_choices(&w, &hk).is_empty());
+    w.send(hk, Msg::SeatComputer(2, ai_of(&raider, "easy")));
+    assert_eq!(w.get(&hk).seats()[2].computer, None);
+}
+
+#[test]
+fn ais_that_look_alike_are_told_apart() {
+    let raider = ai_mod(
+        "Raider",
+        "1",
+        &[("a", "Hard"), ("b", "Computer"), ("c", "   ")],
+        r#", {"hook": "AIBuildRating", "part": "a.lua"}"#,
+    );
+    let swarm = ai_mod("Swarm", "1", &[("a", "hard"), ("d", "Soft")], "");
+    let (w, hk, _) = with_ai_mods(&[&raider, &swarm]);
+    let all = [
+        "Computer (mod)",
+        "Hard (Raider: a)",
+        "Computer (Raider: b)",
+        "c",
+        "hard (Swarm: a)",
+        "Soft",
+    ];
+    assert_eq!(ai_choices(&w, &hk), all);
+}
+
+#[test]
+fn a_computers_ai_goes_with_its_mod_and_stays_in_a_newer_version() {
+    let one = ai_mod("Keys", "1", &[("easy", "Easy"), ("old", "Old")], "");
+    let two = ai_mod("Keys", "2", &[("easy", "Easy")], "");
+    let swarm = ai_mod("Swarm", "1", &[("easy", "Swarm")], "");
+    let (mut w, hk, gk) = with_ai_mods(&[&one, &swarm]);
+    let now = |w: &World| {
+        let ai = w.get(&hk).seats()[2].computer.clone();
+        assert_eq!(w.get(&gk).seats()[2].computer, ai);
+        ai
+    };
+    let ann = Identity::generate();
+    let (_, first) = published(&ann, &one, NOW - 1);
+    let (_, second) = published(&ann, &two, NOW);
+    w.send(
+        hk,
+        Msg::Mods(ModMsg::Found {
+            digests: vec![one.digest, two.digest],
+            versions: vec![first, second],
+        }),
+    );
+    w.send(hk, scanned(&[&one, &two, &swarm]));
+
+    w.send(hk, Msg::SeatComputer(2, ai_of(&one, "easy")));
+    w.send(hk, Msg::Mods(ModMsg::MoveDown(0)));
+    assert_eq!(now(&w), ai_of(&one, "easy"));
+    w.send(hk, Msg::Mods(ModMsg::Add(two.digest)));
+    assert_eq!(now(&w), ai_of(&two, "easy"));
+    w.send(hk, Msg::Mods(ModMsg::Add(one.digest)));
+    assert_eq!(now(&w), ai_of(&one, "easy"), "and back");
+    w.send(hk, Msg::SeatComputer(2, ai_of(&one, "old")));
+    w.send(hk, Msg::Mods(ModMsg::Add(two.digest)));
+    assert_eq!(now(&w), None, "the newer version has none of that name");
+
+    w.send(hk, Msg::SeatComputer(2, ai_of(&two, "easy")));
+    w.send(hk, Msg::Mods(ModMsg::Remove(1)));
+    assert_eq!(now(&w), None, "not the other mod's of that name");
+}
+
+#[test]
+fn the_ais_reach_the_hosts_btm_by_the_places_of_their_mods() {
+    let raider = ai_mod("Raider", "1", &[("hard", "Hard")], "");
+    let swarm = ai_mod("Swarm", "1", &[("swarm", "Swarm")], "");
+    let speed = a_mod("Speed", "1");
+    let ban = banning(&["ARMLLT"]);
+    let (mut w, hk, gk) = with_ai_mods(&[&speed, &raider, &swarm]);
+    w.send(hk, Msg::AddSeat);
+    w.send(hk, Msg::AddSeat);
+    w.send(hk, Msg::AddComputer(4));
+    w.send(hk, Msg::SeatComputer(2, ai_of(&raider, "hard")));
+    w.send(hk, Msg::SeatComputer(4, ai_of(&swarm, "swarm")));
+    w.send(hk, Msg::Bans(BanMsg::Open));
+    w.send(hk, Msg::Bans(BanMsg::Ban("ARMLLT".into(), true)));
+    w.send(hk, Msg::Bans(BanMsg::Use));
+    w.send(hk, Msg::Mods(ModMsg::MoveUp(2)));
+    w.take(&hk);
+    for pk in [hk, gk] {
+        w.send(pk, takes_ais(true));
+        w.send(pk, scanned(&[&speed, &raider, &swarm, &ban]));
+        takes_mods(&mut w, pk);
+    }
+    readies(&mut w, gk);
+    assert_eq!(w.get(&hk).check_start(), Ok(()));
+
+    // what the room's btm is asked about anew, and now says it can't do
+    w.send(hk, takes_ais(false));
+    let why = w.get(&hk).check_start().unwrap_err();
+    assert!(why.contains("Raider") || why.contains("Swarm"), "{why}");
+    assert!(why.contains("computers"), "{why}");
+    w.take(&hk);
+    w.send(hk, Msg::Start);
+    assert!(!kinds(&w.take(&hk)).contains(&"start-host"));
+    w.send(hk, takes_ais(true));
+
+    w.send(hk, Msg::Start);
+    let launch = w.take(&hk).into_iter().find_map(|e| match e {
+        Effect::StartHost { launch, .. } => Some(launch),
+        _ => None,
+    });
+    let args = launch.unwrap().args().unwrap();
+    let args: Vec<String> = args.into_iter().map(|a| a.into_string().unwrap()).collect();
+    let after = |flag: &str| &args[args.iter().position(|a| a == flag).unwrap() + 1];
+    let order = [&speed, &swarm, &raider, &ban].map(|m| m.digest.to_string());
+    assert_eq!(*after("--mod-set"), order.join(","));
+    assert_eq!(after("--ai"), "2,3");
+    assert_eq!(after("--computers"), "-,-,3:hard,2:swarm");
 }
 
 #[test]

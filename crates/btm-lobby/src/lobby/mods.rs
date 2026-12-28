@@ -1439,18 +1439,28 @@ impl Lobby {
         })
     }
 
-    /// The build and the mods of the session, when that btm plays mods.
-    fn set_to_check(&self) -> Option<(PathBuf, ModSet)> {
-        let program = match &self.session {
-            Session::Host(h) => &h.build.program,
-            Session::Guest(g) => &g.build.program,
-            Session::None => return None,
-        };
-        let mods = self.room_mods().filter(|m| !m.is_empty())?;
+    /// The build of the session.
+    fn session_program(&self) -> Option<&PathBuf> {
+        match &self.session {
+            Session::Host(h) => Some(&h.build.program),
+            Session::Guest(g) => Some(&g.build.program),
+            Session::None => None,
+        }
+    }
+
+    /// What the session's btm lets mods ask, once it has said so and when it plays mods.
+    pub(super) fn mod_support(&self) -> Option<&Interfaces> {
         match &self.mods.support {
-            Some((p, Ok(Some(_)))) if p == program => Some((program.clone(), self.mod_set(mods))),
+            Some((p, Ok(Some(s)))) if Some(p) == self.session_program() => Some(s),
             _ => None,
         }
+    }
+
+    /// The build and the mods of the session, when that btm plays mods.
+    fn set_to_check(&self) -> Option<(PathBuf, ModSet)> {
+        self.mod_support()?;
+        let mods = self.room_mods().filter(|m| !m.is_empty())?;
+        Some((self.session_program()?.clone(), self.mod_set(mods)))
     }
 
     /// Has btm check the mods, when all else about them is in order and it hasn't.
@@ -1785,7 +1795,8 @@ impl Lobby {
             fx.extend(self.ask_release_mods());
             return fx;
         }
-        let mut fx = self.with_room(|r| r.set_mods(mods));
+        let newer = self.newer_computers(&mods);
+        let mut fx = self.with_room(|r| r.replace_mods(mods, |c| newer.get(c).copied()));
         if self.room_mods() != Some(&before[..]) {
             fx.extend(self.room_mods_changed());
         }

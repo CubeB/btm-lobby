@@ -11,7 +11,7 @@ use lobby_core::marks::Subject;
 use lobby_core::mods::{Digest, RoomMod};
 use lobby_core::protocol::{
     Build, Incoming, Listing, ListingBoard, ListingContent, MAX_SEATS, MIN_SEATS, RefuseReason,
-    Rgb, Seat, SeatKind, SeatReady, Side, new_game_id,
+    Rgb, Seat, SeatComputer, SeatKind, SeatReady, Side, new_game_id,
 };
 use lobby_core::room::{
     Admit, ChatLine, GuestEvent, GuestStatus, GuestView, LaunchPlan, Near, Outgoing, PlayerKind,
@@ -34,6 +34,7 @@ pub mod backup;
 pub mod bans;
 mod block;
 pub mod comments;
+pub mod computers;
 pub mod dms;
 pub mod install;
 pub mod links;
@@ -48,6 +49,7 @@ mod users;
 
 use backup::{Backup, BackupMsg};
 use bans::{BanMsg, Bans};
+use computers::ComputerChoice;
 use dms::{DmEffect, DmMsg, Dms};
 use install::{InstallEffect, InstallMsg, Own};
 use links::{Link, LinkMsg};
@@ -366,6 +368,8 @@ pub enum Msg {
     SeatTeam(u8, u8),
     AddComputer(u8),
     RemoveComputer(u8),
+    /// Has another AI play this computer's seat, `None` being btm's own.
+    SeatComputer(u8, Option<SeatComputer>),
     Kick(PublicKey),
     JoinRule(JoinRule),
     AcceptRequest(PublicKey),
@@ -819,6 +823,8 @@ pub struct SeatRow {
     pub frozen: bool,
     pub can_add_computer: bool,
     pub can_remove_computer: bool,
+    /// The AIs the host can have play it; none when there is nothing to choose.
+    pub computers: Vec<ComputerChoice>,
     pub can_kick: bool,
 }
 
@@ -1706,18 +1712,14 @@ impl Lobby {
             Session::Guest(g) => (g.view.status() == GuestStatus::Seated, g.view.is_ready()),
             _ => (false, false),
         };
-        let computer = if self.has_modded_computers() {
-            "Computer (mod)"
-        } else {
-            "Computer"
-        };
+        let computers = self.computer_choices();
         self.seats()
             .iter()
             .map(|s| {
                 let mine = s.kind == SeatKind::Human && s.pubkey == Some(self.me);
                 let label = match s.kind {
                     SeatKind::Open => "Open".to_string(),
-                    SeatKind::Ai => computer.to_string(),
+                    SeatKind::Ai => self.computer_label(s.computer.as_ref()),
                     SeatKind::Human => s.name.clone().unwrap_or_else(|| "Player".into()),
                 };
                 let mut seat = s.clone();
@@ -1740,6 +1742,11 @@ impl Lobby {
                     frozen: mine && guest_seated && ready,
                     can_add_computer: host && s.kind == SeatKind::Open,
                     can_remove_computer: host && s.kind == SeatKind::Ai,
+                    computers: if s.kind == SeatKind::Ai {
+                        computers.clone()
+                    } else {
+                        Vec::new()
+                    },
                     can_kick: host && s.kind == SeatKind::Human && !mine,
                 }
             })
@@ -2105,6 +2112,7 @@ impl Lobby {
             }
             Msg::AddComputer(slot) => return self.with_room(|r| r.add_ai(slot)),
             Msg::RemoveComputer(slot) => return self.with_room(|r| r.remove_ai(slot)),
+            Msg::SeatComputer(slot, computer) => return self.set_computer(slot, computer),
             Msg::Kick(pk) => return self.kick(pk),
             Msg::JoinRule(rule) => {
                 if let Session::Host(h) = &mut self.session {
