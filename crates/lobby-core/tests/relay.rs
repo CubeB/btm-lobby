@@ -8,7 +8,7 @@ use lobby_core::client::{COMMENTS_MAX, PEOPLE_MAX, Updates};
 use lobby_core::comments::ModComment;
 use lobby_core::dm::Dm;
 use lobby_core::marks::{MarkChange, ModKey, ModMark, Subject, Vote, What};
-use lobby_core::mods::{ModDraft, PartSources, README_MAX, RoomMod};
+use lobby_core::mods::{ModDraft, ModListing, PartSources, README_MAX, RoomMod};
 use lobby_core::packs::{PackBody, PackContent, PackKey};
 use lobby_core::protocol::{
     Body, Incoming, ListingBoard, ListingState, Message, RefuseReason, new_game_id,
@@ -671,7 +671,8 @@ async fn a_published_mod_is_listed_and_found_by_digest() {
 
     let (listings, versions) = other.client.mod_catalog(Some(&[me])).await.unwrap();
     assert_eq!(listings.len(), 1);
-    assert_eq!(listings[0].digest, two.digest, "the later one replaces");
+    let latest = |l: &ModListing| l.latest.map(|l| l.digest);
+    assert_eq!(latest(&listings[0]), Some(two.digest), "the later replaces");
     assert_eq!(versions.len(), 2);
     let (all, _) = other.client.mod_catalog(None).await.unwrap();
     assert!(all.iter().any(|l| l.author == me));
@@ -685,6 +686,28 @@ async fn a_published_mod_is_listed_and_found_by_digest() {
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].author, me);
     assert_eq!(found[0].urls, [one.url]);
+
+    // as from a computer whose clock is ahead
+    let last = Timestamp::now().as_secs() + 60;
+    let gone = author
+        .client
+        .withdraw_mod("keys", Some(last))
+        .await
+        .unwrap();
+    assert_eq!((latest(&gone), gone.created_at), (None, last + 1));
+    let (listings, _) = other.client.mod_catalog(Some(&[me])).await.unwrap();
+    assert_eq!(listings.len(), 1);
+    assert_eq!(latest(&listings[0]), None, "it is taken down");
+    let (found, _) = other
+        .client
+        .mod_versions(&[two.digest], &[me])
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 1, "a room can still have it downloaded");
+
+    author.client.publish_mod(&two).await.unwrap();
+    let (listings, _) = other.client.mod_catalog(Some(&[me])).await.unwrap();
+    assert_eq!(latest(&listings[0]), Some(two.digest), "it is back");
 }
 
 #[tokio::test]
@@ -780,7 +803,8 @@ async fn a_long_readme_goes_through_and_can_be_corrected() {
         let (listings, _) = other.client.mod_catalog(Some(&[me])).await.unwrap();
         assert_eq!(listings.len(), 1);
         assert_eq!(listings[0].readme.as_deref(), readme);
-        assert_eq!(listings[0].digest, draft(None).digest);
+        let latest = listings[0].latest.unwrap();
+        assert_eq!(latest.digest, draft(None).digest);
     }
     let too_long = "x".repeat(README_MAX + 1);
     let e = author.client.publish_mod(&draft(Some(&too_long))).await;

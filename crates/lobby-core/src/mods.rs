@@ -454,6 +454,17 @@ impl ModVersion {
     }
 }
 
+/// What takes the place of a listing's version when the mod was taken down.
+const WITHDRAWN: &str = "withdrawn";
+
+/// The version a listing points at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Latest {
+    pub digest: Digest,
+    /// Its event.
+    pub version: EventId,
+}
+
 /// A mod's listing, which points at its latest version (kind 30778).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModListing {
@@ -462,9 +473,8 @@ pub struct ModListing {
     pub mod_id: String,
     /// Not for showing as it is: see [`ModListing::shown_name`].
     pub name: String,
-    pub digest: Digest,
-    /// The event of the latest version.
-    pub version: EventId,
+    /// `None` when the author took the mod down.
+    pub latest: Option<Latest>,
     /// Markdown by the author, without hidden characters; Markdown can still spell them out.
     pub readme: Option<Arc<str>>,
 }
@@ -475,6 +485,13 @@ impl ModListing {
         if !is_mod_event(event, mod_listing_kind()) {
             return None;
         }
+        let latest = match first(event, WITHDRAWN) {
+            Some(_) => None,
+            None => Some(Latest {
+                digest: first(event, "x")?.parse().ok()?,
+                version: EventId::from_hex(first(event, "e")?).ok()?,
+            }),
+        };
         Some(Self {
             author: event.pubkey,
             created_at: event.created_at.as_secs(),
@@ -484,8 +501,7 @@ impl ModListing {
                 .filter(|d| is_mod_id(d))?
                 .to_string(),
             name: first(event, "name").unwrap_or_default().to_string(),
-            digest: first(event, "x")?.parse().ok()?,
-            version: EventId::from_hex(first(event, "e")?).ok()?,
+            latest,
             // without a summary the content is the description
             readme: first(event, "summary")
                 .filter(|_| event.content.len() <= README_MAX)
@@ -501,6 +517,7 @@ impl ModListing {
 
     /// The newest listing of each mod.
     pub fn newest(listings: impl IntoIterator<Item = ModListing>) -> Vec<ModListing> {
+        let version = |l: &ModListing| l.latest.map(|l| l.version);
         let mut newest: BTreeMap<(PublicKey, String), ModListing> = BTreeMap::new();
         for l in listings {
             let key = (l.author, l.mod_id.clone());
@@ -508,13 +525,26 @@ impl ModListing {
             // versions, so either will do as long as every run picks the same one
             let newer = newest
                 .get(&key)
-                .is_none_or(|old| (l.created_at, old.version) > (old.created_at, l.version));
+                .is_none_or(|old| (l.created_at, version(old)) > (old.created_at, version(&l)));
             if newer {
                 newest.insert(key, l);
             }
         }
         newest.into_values().collect()
     }
+}
+
+/// The event that takes the place of the listing of a mod its author takes down.
+pub fn listing_withdrawal(mod_id: &str, keys: &Keys, at: Timestamp) -> Result<Event> {
+    if !is_mod_id(mod_id) {
+        return Err(Error::Protocol("bad mod id".into()));
+    }
+    Ok(EventBuilder::new(mod_listing_kind(), "")
+        .tag(Tag::identifier(mod_id))
+        .tag(Tag::hashtag(MOD_TAG))
+        .tag(Tag::custom(WITHDRAWN, ["1"]))
+        .custom_created_at(at)
+        .finalize(keys)?)
 }
 
 /// A mod version its author has checked and is about to publish.
@@ -651,7 +681,11 @@ mod tests {
         assert_eq!(version.mod_id.as_deref(), Some("tadr-keys"));
         assert_eq!(version.description, "Keys from TADR");
         let listing = ModListing::from_event(&l).unwrap();
-        assert_eq!((listing.digest, listing.version), (d.digest, v.id));
+        let latest = Latest {
+            digest: d.digest,
+            version: v.id,
+        };
+        assert_eq!(listing.latest, Some(latest));
         assert_eq!(listing.mod_id, "tadr-keys");
         assert_eq!(
             (l.content.as_str(), listing.readme),
@@ -762,17 +796,41 @@ mod tests {
             author,
             created_at: at,
             mod_id: id.into(),
-            digest: digest(n),
-            version: EventId::from_byte_array([n; 32]),
+            latest: (n > 0).then(|| Latest {
+                digest: digest(n),
+                version: EventId::from_byte_array([n; 32]),
+            }),
             readme: None,
         };
         let got = ModListing::newest([l("a", 5, 1), l("a", 9, 2), l("b", 1, 3), l("a", 7, 4)]);
-        let got: Vec<_> = got.iter().map(|l| (l.mod_id.as_str(), l.digest)).collect();
+        let got: Vec<_> = got
+            .iter()
+            .map(|l| (l.mod_id.as_str(), l.latest.unwrap().digest))
+            .collect();
         assert_eq!(got, [("a", digest(2)), ("b", digest(3))]);
-        let tie = [l("a", 5, 1), l("a", 5, 2)];
-        let mut back = tie.clone();
-        back.reverse();
-        assert_eq!(ModListing::newest(tie), ModListing::newest(back));
+        for tie in [[l("a", 5, 1), l("a", 5, 2)], [l("a", 5, 1), l("a", 5, 0)]] {
+            let mut back = tie.clone();
+            back.reverse();
+            assert_eq!(ModListing::newest(tie), ModListing::newest(back));
+        }
+    }
+
+    #[test]
+    fn a_mod_that_was_taken_down_hides_its_older_listings() {
+        let keys = Keys::generate();
+        let (_, listing) = draft().to_events(&keys, 5.into(), 5.into()).unwrap();
+        let gone = listing_withdrawal("tadr-keys", &keys, 6.into()).unwrap();
+        let both = [&gone, &listing].map(|e| ModListing::from_event(e).unwrap());
+        let [left] = &ModListing::newest(both)[..] else {
+            panic!("one mod")
+        };
+        assert_eq!((left.latest, left.created_at), (None, 6));
+        assert_eq!(left.mod_id, "tadr-keys");
+
+        let (_, again) = draft().to_events(&keys, 7.into(), 7.into()).unwrap();
+        let both = [&again, &gone].map(|e| ModListing::from_event(e).unwrap());
+        assert!(ModListing::newest(both)[0].latest.is_some(), "it is back");
+        assert!(listing_withdrawal("Bad id", &keys, 1.into()).is_err());
     }
 
     #[test]
