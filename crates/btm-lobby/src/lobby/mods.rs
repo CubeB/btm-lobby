@@ -1250,12 +1250,7 @@ impl Lobby {
         let Some(known) = self.installed_mod(&m.digest) else {
             return false;
         };
-        let mine = self.own_settings(&known.manifest);
-        let given = if self.is_single_form() {
-            &m.settings
-        } else {
-            &mine
-        };
+        let given = self.client_values(m, &known.manifest);
         let is_on = |switch: &String| {
             let own = &known.manifest.client_settings;
             let default = own.iter().find(|s| s.name == *switch);
@@ -1295,12 +1290,8 @@ impl Lobby {
     }
 
     fn add_mod(&mut self, d: Digest) -> Vec<Effect> {
-        let Some(known) = self.installed_mod(&d) else {
+        if self.installed_mod(&d).is_none() {
             return Vec::new();
-        };
-        let mut new = RoomMod::new(d);
-        if self.is_single_form() {
-            new.settings = self.own_settings(&known.manifest);
         }
         let versions = self.with_versions(&d);
         self.edit_mods(|mods| {
@@ -1309,8 +1300,8 @@ impl Lobby {
             }
             // two versions of a mod don't go together
             match mods.iter_mut().find(|m| versions.contains(&m.digest)) {
-                Some(old) => *old = new,
-                None => mods.push(new),
+                Some(old) => *old = RoomMod::new(d),
+                None => mods.push(RoomMod::new(d)),
             }
         })
     }
@@ -1339,18 +1330,18 @@ impl Lobby {
                 let known = self.installed_mod(&m.digest);
                 let settings = known.map_or(&[][..], |k| &k.manifest.settings);
                 let own = known.map_or(&[][..], |k| &k.manifest.client_settings);
-                let mine = known.map_or_else(BTreeMap::new, |k| self.own_settings(&k.manifest));
-                let settings = settings.iter().map(|s| (s, false));
+                let mine = known.map_or_else(BTreeMap::new, |k| self.client_values(m, &k.manifest));
+                let settings = settings.iter().map(|s| (s, &m.settings, false));
                 RoomModRow {
                     label: self.mod_label(&m.digest),
                     installed: known.is_some(),
                     settings: settings
-                        .chain(own.iter().map(|s| (s, !single)))
-                        .map(|(s, own)| SettingRow {
+                        .chain(own.iter().map(|s| (s, &mine, !single)))
+                        .map(|(s, values, own)| SettingRow {
                             name: s.name.clone(),
                             kind: s.kind.clone(),
                             own,
-                            value: if own { &mine } else { &m.settings }
+                            value: values
                                 .get(&s.name)
                                 .cloned()
                                 .unwrap_or_else(|| s.kind.default_text()),
@@ -1578,50 +1569,39 @@ impl Lobby {
         }
     }
 
-    /// btm's flags for the mods of the room, with this player's own settings.
-    pub(super) fn room_mod_set(&self) -> ModSet {
-        let mods = self.room_mods().unwrap_or_default();
+    /// btm's flags for the mods this player is about to play, with their own settings.
+    pub(super) fn launch_mod_set(&self, mods: &[RoomMod]) -> ModSet {
         let mut set = self.mod_set(mods);
         for (arg, m) in set.mods.iter_mut().zip(mods) {
             if let Some(known) = self.installed_mod(&m.digest) {
-                arg.client_settings = self.own_settings(&known.manifest).into_iter().collect();
+                let own = &known.manifest.client_settings;
+                arg.settings
+                    .retain(|(name, _)| !own.iter().any(|s| s.name == *name));
+                let values = self.client_values(m, &known.manifest);
+                arg.client_settings = values.into_iter().collect();
             }
         }
         set
     }
 
-    /// The values the player gave a mod's client settings before. This version of the mod may not
-    /// take them all.
-    pub(super) fn own_settings(&self, manifest: &Manifest) -> BTreeMap<String, String> {
+    /// The client settings a mod has for this player, without those at their defaults: the kept
+    /// ones this version takes and, when playing alone, those of the form's mods over them.
+    fn client_values(&self, m: &RoomMod, manifest: &Manifest) -> BTreeMap<String, String> {
         let kept = self.settings.mod_settings.get(&manifest.name);
-        let takes = |name: &str, value: &str| {
-            let mut own = manifest.client_settings.iter();
-            own.any(|s| s.name == name && s.kind.accepts(value) && s.kind.default_text() != value)
-        };
-        let kept = kept.into_iter().flatten();
-        kept.filter(|(name, value)| takes(name, value))
-            .map(|(name, value)| (name.clone(), value.clone()))
-            .collect()
+        let single = self.is_single_form();
+        let own = manifest.client_settings.iter();
+        own.filter_map(|s| {
+            let here = m.settings.get(&s.name).filter(|_| single);
+            let value = here.or_else(|| kept?.get(&s.name))?;
+            let counts = s.kind.accepts(value) && *value != s.kind.default_text();
+            counts.then(|| (s.name.clone(), value.clone()))
+        })
+        .collect()
     }
 
     /// Whether the mods being edited are those of the single-player form.
     pub(super) fn is_single_form(&self) -> bool {
         matches!(self.session, Session::None) && self.host_form.as_ref().is_some_and(|f| f.single)
-    }
-
-    /// btm's flags for the single-player form's mods, which hold the player's own settings too.
-    pub(super) fn single_mod_set(&self, mods: &[RoomMod]) -> ModSet {
-        let mut set = self.mod_set(mods);
-        for (arg, m) in set.mods.iter_mut().zip(mods) {
-            let Some(known) = self.installed_mod(&m.digest) else {
-                continue;
-            };
-            let own = &known.manifest.client_settings;
-            (arg.client_settings, arg.settings) = std::mem::take(&mut arg.settings)
-                .into_iter()
-                .partition(|(name, _)| own.iter().any(|s| s.name == *name));
-        }
-        set
     }
 
     pub(super) fn mod_subscriptions(&self) -> Vec<Sub> {
@@ -1674,6 +1654,7 @@ impl Lobby {
 
     /// The host form closes: what was to go into its game goes nowhere.
     pub(super) fn forget_form_mods(&mut self) {
+        self.mods.drafts.clear();
         if let Some(p) = &mut self.mods.prompt {
             p.add = None;
             if p.load.is_some() {
@@ -1864,10 +1845,10 @@ impl Lobby {
             _ => text.to_string(),
         };
         self.mods.drafts.remove(&(digest, name.clone()));
-        let value = Some(value).filter(|v| *v != kind.default_text());
         let mut fx = Vec::new();
         if own {
             let before = self.settings.mod_settings.clone();
+            // also at the default, which another version may have otherwise
             self.settings
                 .set_mod_setting(&manifest.name, &name, value.clone());
             if self.settings.mod_settings != before {
@@ -1879,10 +1860,11 @@ impl Lobby {
         }
         fx.extend(self.edit_mods(|mods| {
             let settings: &mut BTreeMap<_, _> = &mut mods[at].settings;
-            match value {
-                Some(v) => settings.insert(name, v),
-                None => settings.remove(&name),
-            };
+            if value == kind.default_text() {
+                settings.remove(&name);
+            } else {
+                settings.insert(name, value);
+            }
         }));
         fx
     }

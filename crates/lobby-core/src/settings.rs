@@ -206,16 +206,10 @@ impl Settings {
         self.recent_colors.truncate(RECENT_COLORS_MAX);
     }
 
-    /// Keeps the player's own value of a mod's client setting, or forgets it.
-    pub fn set_mod_setting(&mut self, of: &str, name: &str, value: Option<String>) {
+    /// Keeps the player's own value of a mod's client setting.
+    pub fn set_mod_setting(&mut self, of: &str, name: &str, value: String) {
         let values = self.mod_settings.entry(of.to_string()).or_default();
-        match value {
-            Some(v) => values.insert(name.to_string(), v),
-            None => values.remove(name),
-        };
-        if values.is_empty() {
-            self.mod_settings.remove(of);
-        }
+        values.insert(name.to_string(), value);
     }
 
     /// Whether first-run setup is done: a name and a game directory.
@@ -313,7 +307,7 @@ mod tests {
         s.notifications = false;
         s.nsec_viewed = Some(crate::Identity::generate().public_key());
         s.note_color(Rgb([212, 255, 30]));
-        s.set_mod_setting("Snow. Deep", "tracks", Some("0".into()));
+        s.set_mod_setting("Snow. Deep", "tracks", "0".into());
         s.blossom_servers = vec!["https://cdn.example.com".into()];
         s.game_dir = Some("/games/ta".into());
         s.relays = vec!["ws://127.0.0.1:7777".into()];
@@ -356,11 +350,7 @@ mod tests {
     }
 
     #[test]
-    fn mod_settings_are_forgotten_and_a_bad_one_is_left_out() {
-        let mut s = Settings::default();
-        s.set_mod_setting("Snow", "tracks", Some("0".into()));
-        s.set_mod_setting("Snow", "tracks", None);
-        assert!(s.mod_settings.is_empty());
+    fn a_bad_mod_setting_is_left_out() {
         let file = "name = \"x\"\n[mod_settings]\nGlow = 1\n[mod_settings.Snow]\ntracks = \"0\"\ndepth = 3\n";
         let s: Settings = toml::from_str(file).unwrap();
         assert_eq!(s.name, "x");

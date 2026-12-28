@@ -5339,11 +5339,45 @@ fn single_player_needs_no_relay_and_goes_back_to_its_form() {
     l.update(Msg::CloseHostForm);
     l.update(Msg::OpenSinglePlayer);
     l.update(Msg::Mods(ModMsg::Add(m.digest)));
-    assert!(l.room_mods().unwrap()[0].settings.is_empty());
+    assert_eq!(l.room_mod_rows()[0].settings[1].value, "1");
     l.update(Msg::Mods(ModMsg::Set(0, "tracks".into(), "0".into())));
     l.update(Msg::Mods(ModMsg::Remove(0)));
     l.update(Msg::Mods(ModMsg::Add(m.digest)));
-    assert_eq!(l.room_mods().unwrap()[0].settings["tracks"], "0");
+    assert_eq!(l.room_mod_rows()[0].settings[1].value, "0");
+    let list = l.room_mods().unwrap();
+    assert!(list[0].settings.is_empty(), "the same list as a pack's");
+    let fx = l.update(Msg::PlaySingle);
+    let tracks = ("tracks".to_string(), "0".to_string());
+    assert_eq!(single_launch(&fx).mods.mods[0].client_settings, [tracks]);
+}
+
+#[test]
+fn a_mod_setting_put_back_to_its_default_outlasts_another_default() {
+    let of = |default: bool| {
+        asking(
+            "Snow",
+            &format!(
+                r#""settings": [{{"name": "tracks", "type": "bool", "default": {default}, "scope": "client"}}, {{"name": "glare", "type": "int", "default": 4, "min": 0, "max": 99, "scope": "client"}}]"#
+            ),
+        )
+    };
+    let (off, on) = (of(false), of(true));
+    let (mut l, _) = ready("Solo");
+    l.update(scanned(&[&off, &on]));
+    l.update(Msg::OpenSinglePlayer);
+    l.update(Msg::Mods(ModMsg::Add(off.digest)));
+    for v in ["1", "0"] {
+        l.update(Msg::Mods(ModMsg::Set(0, "tracks".into(), v.into())));
+    }
+    l.update(Msg::Mods(ModMsg::Draft(0, "glare".into(), "55".into())));
+    l.update(Msg::CloseHostForm);
+    l.update(Msg::OpenHostForm);
+    l.update(Msg::Mods(ModMsg::Add(off.digest)));
+    let glare = &l.room_mod_rows()[0].settings[1];
+    assert_eq!(glare.draft, None, "typed in a form that is closed");
+    l.update(Msg::Mods(ModMsg::Remove(0)));
+    l.update(Msg::Mods(ModMsg::Add(on.digest)));
+    assert_eq!(l.room_mod_rows()[0].settings[0].value, "0");
 }
 
 #[test]

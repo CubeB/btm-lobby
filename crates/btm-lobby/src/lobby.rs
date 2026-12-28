@@ -3057,7 +3057,7 @@ impl Lobby {
         fx.push(Effect::StartSingle(SingleLaunch {
             btm: build.program,
             game_dir,
-            mods: self.single_mod_set(&form.mods),
+            mods: self.launch_mod_set(&form.mods),
             net_out,
         }));
         self.note_single_start(&form.mods);
@@ -3440,7 +3440,7 @@ impl Lobby {
         }
         let name = self.settings.name.clone();
         let config_dir = self.config_dir.clone();
-        let mods = self.room_mod_set();
+        let mods = self.launch_mod_set(self.room_mods().unwrap_or_default());
         let Session::Host(h) = &mut self.session else {
             return Vec::new();
         };
@@ -3569,7 +3569,7 @@ impl Lobby {
         let game_dir = self.settings.game_dir.clone();
         let config_dir = self.config_dir.clone();
         let now = self.now;
-        let mods = self.room_mod_set();
+        let mods = self.launch_mod_set(self.room_mods().unwrap_or_default());
         let Session::Guest(g) = &mut self.session else {
             return Vec::new();
         };
