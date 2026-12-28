@@ -603,9 +603,7 @@ fn watch_rules(w: WatchSetting) -> Element<'static, Msg> {
             |d| Msg::WatchDelay(d.0),
         )
         .width(190);
-        col = col
-            .push(row![who, delay].spacing(GAP * 2.0).wrap())
-            .push(small(behind));
+        col = col.push(row![who, delay].spacing(GAP * 2.0).wrap());
     }
     col.into()
 }
@@ -2211,18 +2209,23 @@ fn running(lobby: &Lobby, narrow: bool) -> Element<'_, Msg> {
         BtmState::Idle => "btm has stopped",
     };
     let (about, hint) = if lobby.is_watching() {
+        let behind = lobby.watch_setting().filter(|w| w.delay > 0).map(|w| {
+            let delay = KeptFor(w.delay);
+            small(format!("You see it {delay} behind the players."))
+        });
+        let about = column![small(lobby.room_title())].push(behind);
         (
-            Some(small(lobby.room_title())),
+            Some(about.into()),
             "Leave the lobby open. It says how watching ended when you close btm.",
         )
     } else if lobby.is_playing_alone() {
         (
-            None,
+            None::<Element<'_, Msg>>,
             "Leave the lobby open. It goes back to the single-player page when you close the game.",
         )
     } else {
         (
-            Some(small(lobby.room_title())),
+            Some(small(lobby.room_title()).into()),
             "Leave the lobby open. It says how the match ended when you close the game.",
         )
     };

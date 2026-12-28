@@ -1211,32 +1211,32 @@ fn shots_of_watching_a_match() {
     pass(&mut pair, 1, Msg::Ready(true));
     pass(&mut pair, 0, Msg::Start);
     pass(&mut pair, 0, Msg::BtmStarted(Ok(())));
-    let (mut viewer, _) = lobby("Onlooker");
+    // the host's lobby and one that only watches, in place of the guest's
+    let [hosting, _] = pair;
+    let mut pair = [hosting, lobby("Onlooker")];
     let host = pair[0].1;
-    let content = match pair[0].0.session() {
-        Session::Host(h) => h.room.as_ref().expect("a room").listing(),
+    let (game, content) = match pair[0].0.session() {
+        Session::Host(h) => {
+            let room = h.room.as_ref().expect("a room");
+            (room.game().to_string(), room.listing())
+        }
         s => panic!("{s:?}"),
     };
-    let game = match pair[0].0.session() {
-        Session::Host(h) => h.room.as_ref().expect("a room").game().to_string(),
-        s => panic!("{s:?}"),
-    };
-    viewer.update(Msg::Listing(Listing {
+    let listing = Listing {
         game: game.clone(),
         host,
         created_at: NOW,
         expires_at: Some(NOW + 120),
         content,
-    }));
-    shot("watch-games", "Lagoon", WIDE, &viewer);
-    shot(
-        "watch-games-narrow",
-        "Lagoon",
-        Size::new(360.0, 640.0),
-        &viewer,
-    );
-    viewer.update(Msg::Watch { game, host });
-    shot("watch-room", "Ember", WIDE, &viewer);
+    };
+    pass(&mut pair, 1, Msg::Listing(listing));
+    shot("watch-games", "Lagoon", WIDE, &pair[1].0);
+    let narrow = Size::new(360.0, 640.0);
+    shot("watch-games-narrow", "Lagoon", narrow, &pair[1].0);
+    let fx = pass(&mut pair, 1, Msg::Watch { game, host });
+    discovered(&mut pair, 1, &fx);
+    pass(&mut pair, 1, Msg::BtmStarted(Ok(())));
+    shot("watch-room", "Ember", WIDE, &pair[1].0);
 }
 
 #[test]
