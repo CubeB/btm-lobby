@@ -903,12 +903,12 @@ impl Services {
     async fn look_up(
         &self,
         digests: Vec<Digest>,
-        first: Option<PublicKey>,
+        first: HashMap<Digest, PublicKey>,
         followed: Vec<PublicKey>,
         blossom: Vec<String>,
     ) -> Result<Vec<ModFetch>, String> {
         let c = self.client().ok_or("not connected to a relay")?;
-        let asked: Vec<PublicKey> = followed.iter().copied().chain(first).collect();
+        let asked: Vec<PublicKey> = followed.iter().chain(first.values()).copied().collect();
         let (versions, _) = c
             .mod_versions(&digests, &asked)
             .await
@@ -921,7 +921,7 @@ impl Services {
                     ModFetch::new(
                         *d,
                         versions.clone(),
-                        first,
+                        first.get(d).copied(),
                         |pk| followed.contains(pk),
                         servers,
                         &own,

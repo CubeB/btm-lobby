@@ -140,8 +140,8 @@ pub enum ModEffect {
     LookUp {
         token: u64,
         digests: Vec<Digest>,
-        /// The key whose mod the player picked.
-        first: Option<PublicKey>,
+        /// The keys whose mods the player picked.
+        first: HashMap<Digest, PublicKey>,
         followed: Vec<PublicKey>,
         /// The player's own Blossom servers.
         blossom: Vec<String>,
@@ -1335,10 +1335,11 @@ impl Lobby {
         if found.is_empty() {
             return self.replace_versions(&update);
         }
-        let author = found[0].1.author;
-        let author = author.filter(|_| found.iter().all(|(_, l)| l.author == author));
         let missing = found.iter().map(|(_, l)| l.digest).collect();
-        let fx = self.open_prompt(missing, author);
+        let by = found
+            .iter()
+            .filter_map(|(_, l)| Some((l.digest, l.author?)));
+        let fx = self.open_prompt_by(missing, by.collect());
         if !fx.is_empty()
             && let Some(p) = &mut self.mods.prompt
         {
@@ -1957,6 +1958,19 @@ impl Lobby {
         &mut self,
         digests: Vec<Digest>,
         first: Option<PublicKey>,
+    ) -> Vec<Effect> {
+        let by = first
+            .iter()
+            .flat_map(|pk| digests.iter().map(|d| (*d, *pk)));
+        let by = by.collect();
+        self.open_prompt_by(digests, by)
+    }
+
+    /// `open_prompt` for mods as these keys publish them.
+    fn open_prompt_by(
+        &mut self,
+        digests: Vec<Digest>,
+        first: HashMap<Digest, PublicKey>,
     ) -> Vec<Effect> {
         if self.mod_prompt().is_some() || digests.is_empty() {
             return Vec::new();

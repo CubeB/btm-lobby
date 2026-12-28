@@ -6183,7 +6183,9 @@ fn a_profile_shows_and_installs_the_persons_mods() {
 
     let install = Msg::Mods(ModMsg::Install(keys.digest, Some(ak)));
     let look_up = match &l.update(install.clone())[..] {
-        [Effect::Mods(ModEffect::LookUp { token, first, .. })] if *first == Some(ak) => *token,
+        [Effect::Mods(ModEffect::LookUp { token, first, .. })] if first.values().eq([&ak]) => {
+            *token
+        }
         other => panic!("{other:?}"),
     };
     assert!(l.mod_prompt().is_some());
@@ -9285,9 +9287,9 @@ fn without_fog(name: &str, version: &str) -> InstalledMod {
     }
 }
 
-/// What a lobby hears once Ann, whom the player follows, has a newer version of each installed
-/// mod: `mods` has the id, the installed version and the new one.
-fn anns_updates(ann: &Identity, mods: &[(&str, &InstalledMod, &InstalledMod)]) -> Vec<Msg> {
+/// What a lobby hears once `ann`, whom every relay says is their only publisher, has a newer
+/// version of each installed mod: `mods` has the id, the installed version and the new one.
+fn updates_by(ann: &Identity, mods: &[(&str, &InstalledMod, &InstalledMod)]) -> Vec<Msg> {
     let old =
         |(id, old, _): &(&str, &InstalledMod, &InstalledMod)| published_as(id, ann, old, NOW - 9).1;
     let new = mods
@@ -9299,7 +9301,7 @@ fn anns_updates(ann: &Identity, mods: &[(&str, &InstalledMod, &InstalledMod)]) -
         id: (*id).into(),
     });
     vec![
-        Msg::Follows(Ok(vec![ann.public_key()])),
+        Msg::Follows(Ok(Vec::new())),
         Msg::Mods(ModMsg::Publishers {
             digests: mods.iter().map(|(_, m, _)| m.digest).collect(),
             result: Ok((mods.iter().map(old).collect(), true)),
@@ -9320,7 +9322,7 @@ fn newer(l: &Lobby) -> Vec<Option<Digest>> {
 #[test]
 fn the_host_updates_all_mods_of_the_room_in_one_change() {
     let (mut w, hk, gk) = seated();
-    let ann = Identity::generate();
+    let (ann, bob) = (Identity::generate(), Identity::generate());
     let [keys, keys2] = ["1", "2"].map(|v| a_mod("Keys", v));
     let [cobs, cobs2] = ["1", "2"].map(|v| a_mod("Cobs", v));
     let other = a_mod("Other", "1");
@@ -9331,7 +9333,11 @@ fn the_host_updates_all_mods_of_the_room_in_one_change() {
     w.send(hk, Msg::Mods(ModMsg::Set(0, "speed".into(), "7".into())));
     // the room's change has the store read again
     w.send(hk, scanned(&[&keys, &other, &cobs]));
-    for m in anns_updates(&ann, &[("keys", &keys, &keys2), ("cobs", &cobs, &cobs2)]) {
+    let of_bob = updates_by(&bob, &[("cobs", &cobs, &cobs2)]);
+    for m in updates_by(&ann, &[("keys", &keys, &keys2)])
+        .into_iter()
+        .chain(of_bob)
+    {
         w.send(hk, m.clone());
         w.send(gk, m);
     }
@@ -9361,13 +9367,17 @@ fn the_host_updates_all_mods_of_the_room_in_one_change() {
             }),
         ] => {
             assert_eq!(digests, &[keys2.digest, cobs2.digest]);
-            assert_eq!(*first, Some(ann.public_key()));
+            let by = [
+                (keys2.digest, ann.public_key()),
+                (cobs2.digest, bob.public_key()),
+            ];
+            assert_eq!(*first, HashMap::from(by));
             *token
         }
         other => panic!("{other:?}"),
     };
-    let found = [("keys", &keys2), ("cobs", &cobs2)]
-        .map(|(id, m)| fetch_of(m.digest, vec![published_as(id, &ann, m, NOW).1]));
+    let found = [("keys", &ann, &keys2), ("cobs", &bob, &cobs2)]
+        .map(|(id, by, m)| fetch_of(m.digest, vec![published_as(id, by, m, NOW).1]));
     let result = Ok(found.to_vec());
     w.send(hk, Msg::Mods(ModMsg::LookedUp { token, result }));
     w.send(hk, Msg::Mods(ModMsg::Confirm));
@@ -9390,7 +9400,7 @@ fn one_mod_of_the_form_is_updated_without_the_settings_it_lost() {
     let [cobs, cobs2] = ["1", "2"].map(|v| a_mod("Cobs", v));
     let (mut l, _) = ready("Me");
     l.update(scanned(&[&keys, &cobs]));
-    for m in anns_updates(&ann, &[("keys", &keys, &keys2), ("cobs", &cobs, &cobs2)]) {
+    for m in updates_by(&ann, &[("keys", &keys, &keys2), ("cobs", &cobs, &cobs2)]) {
         l.update(m);
     }
     l.update(Msg::OpenHostForm);
@@ -9422,7 +9432,7 @@ fn an_update_goes_with_the_form_it_was_for() {
     let [keys, keys2] = ["1", "2"].map(|v| a_mod("Keys", v));
     let (mut l, _) = ready("Me");
     l.update(scanned(&[&keys]));
-    for m in anns_updates(&ann, &[("keys", &keys, &keys2)]) {
+    for m in updates_by(&ann, &[("keys", &keys, &keys2)]) {
         l.update(m);
     }
     l.update(Msg::OpenHostForm);
