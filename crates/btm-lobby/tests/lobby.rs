@@ -9607,3 +9607,28 @@ fn a_player_blocked_during_the_match_is_not_helped_back() {
     goes_back(&mut w, gk);
     assert!(!kinds(&w.take(&hk)).contains(&"tell-btm"));
 }
+
+#[test]
+fn a_match_come_back_into_is_kept_as_it_runs() {
+    let (mut w, _, gk) = playing();
+    let map = w.get(&gk).room_map().to_string();
+    w.send(gk, dropped(Outcome::ConnectionLost, 3));
+    goes_back(&mut w, gk);
+    w.send(gk, Msg::BtmStarted(Ok(())));
+    w.take(&gk);
+    let mut kept = Vec::new();
+    for i in 1..=SLOW_TICKS {
+        w.send(gk, Msg::Tick(NOW + 100 + i));
+        kept.extend(w.take(&gk));
+    }
+    let saved = kept.iter().find_map(|e| match e {
+        Effect::Rejoin(RejoinEffect::Save(s)) => Some(s),
+        _ => None,
+    });
+    let saved = saved.expect("kept while it runs");
+    assert!(saved.seen > NOW + 100);
+    assert_eq!(saved.map, map);
+    // a try that never got in still counts from the drop
+    w.send(gk, dropped(Outcome::NeverStarted, 2));
+    assert_eq!(w.get(&gk).rejoin_offer().unwrap().until(), NOW + 300);
+}

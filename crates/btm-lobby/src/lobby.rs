@@ -855,6 +855,8 @@ pub struct GuestSession {
     /// This player was dropped from the match and is on its way back in: there is no room, and
     /// nothing this lobby does may stop the others' match.
     pub returning: bool,
+    /// The offer it was taken up from, which a try that doesn't get in goes back to.
+    dropped: Option<Offer>,
     /// The `addr`s still to send again while btm asks the host to be let back in.
     addr_resends: u8,
     /// When a watcher last sent its address, and how often it has.
@@ -3374,6 +3376,7 @@ impl Lobby {
             fallback: None,
             launch: None,
             returning: false,
+            dropped: None,
             addr_resends: 0,
             watch_addr: None,
         }));
@@ -3825,7 +3828,8 @@ impl Lobby {
                 fx
             }
             GuestEvent::Kicked => {
-                let fx = self.end_session();
+                let mut fx = self.end_session();
+                fx.extend(self.end_rejoin());
                 self.notice = Some("The host removed you from the room.".into());
                 fx
             }

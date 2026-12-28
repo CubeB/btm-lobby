@@ -58,7 +58,9 @@ impl Lobby {
 
     /// Whether the seat can be taken up at once.
     pub fn can_rejoin(&self) -> bool {
-        self.rejoin_offer().is_some() && matches!(self.connection, Connection::Online(_))
+        self.rejoin_offer().is_some()
+            && !self.is_downloading_for_a_game()
+            && matches!(self.connection, Connection::Online(_))
     }
 
     /// How long the room keeps a dropped player's seat, in seconds, and whether this player
@@ -186,7 +188,7 @@ impl Lobby {
         // a try that didn't get back in: the time still runs from the drop
         let refused = matches!(ended.outcome, Outcome::Error | Outcome::NeverStarted);
         if g.returning && refused {
-            return match self.rejoin.clone() {
+            return match g.dropped.clone() {
                 Some(offer) => vec![self.keep_rejoin(offer)],
                 None => Vec::new(),
             };
@@ -204,11 +206,17 @@ impl Lobby {
         };
         let mut launch = g.launch.clone().filter(|l| !l.watch)?;
         launch.rejoin = true;
+        // a player on its way back hears no `room`, which would name the map
+        let map = if g.returning {
+            &g.listing.content.map
+        } else {
+            g.view.map()
+        };
         Some(Saved {
             game: g.view.game().to_string(),
             host: g.view.host(),
             title: g.listing.content.title.clone(),
-            map: g.view.map().to_string(),
+            map: map.to_string(),
             btm: g.build.build.wire(),
             launch,
             seen: self.now,
@@ -224,24 +232,23 @@ impl Lobby {
                     return self.end_rejoin();
                 }
             }
-            Session::Guest(g) if running && slow && g.returning => {
-                if g.addr_resends > 0 {
-                    g.addr_resends -= 1;
-                    return g
-                        .net
-                        .map(|net| Effect::Send(vec![back_addr(g, &net)]))
-                        .into_iter()
-                        .collect();
-                }
-            }
             // noted while it runs: a computer that loses power says nothing at the end
             Session::Guest(g) if running && slow && g.phase == GuestPhase::Launched => {
-                let secs = g.view.rejoin_secs().unwrap_or(DEFAULT_REJOIN_SECS);
+                let mut fx = Vec::new();
+                if g.addr_resends > 0 {
+                    g.addr_resends -= 1;
+                    fx.extend(g.net.map(|net| Effect::Send(vec![back_addr(g, &net)])));
+                }
+                let secs = match &g.dropped {
+                    Some(offer) => offer.secs,
+                    None => g.view.rejoin_secs().unwrap_or(DEFAULT_REJOIN_SECS),
+                };
                 if secs > 0
                     && let Some(saved) = self.saved_now()
                 {
-                    return vec![self.keep_rejoin(Offer { saved, secs })];
+                    fx.push(self.keep_rejoin(Offer { saved, secs }));
                 }
+                return fx;
             }
             _ => {}
         }
@@ -253,9 +260,10 @@ impl Lobby {
         if !self.can_rejoin() {
             return Vec::new();
         }
-        let Some(saved) = self.rejoin.as_ref().map(|o| o.saved.clone()) else {
+        let Some(offer) = self.rejoin.clone() else {
             return Vec::new();
         };
+        let saved = offer.saved.clone();
         let Some(build) = Build::parse(&saved.btm) else {
             return self.fail("That match's btm build can't be read.");
         };
@@ -300,12 +308,18 @@ impl Lobby {
             fallback: None,
             launch: Some(saved.launch),
             returning: true,
+            dropped: Some(offer),
             watch_addr: None,
             addr_resends: 0,
         }));
         self.outcome = None;
         self.notice = None;
         self.kill_requested = false;
+        self.host_form = None;
+        self.join_prompt = None;
+        self.finding_newest = false;
+        self.close_loader();
+        self.map_picker = None;
         self.chat_input.clear();
         self.page = Page::Match;
         vec![Effect::ReopenEndpoint { token, port }]
