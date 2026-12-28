@@ -10,6 +10,7 @@ use std::net::SocketAddrV4;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use btm_lobby::btm_config::{BtmSettings, Value, parse_schema};
 use btm_lobby::builds::{Asset, Installed, Release};
 use btm_lobby::colors::Hsl;
 use btm_lobby::fetch::ModFetch;
@@ -834,6 +835,48 @@ fn shots_of_mods_with_shaders_that_are_off() {
 }
 
 #[test]
+#[ignore = "draws pictures"]
+fn shots_of_each_players_own_mod_settings() {
+    let json = r#"{"format": 1, "name": "Deep Snow", "version": "1.2", "parts": [], "settings": [
+        {"name": "depth", "type": "int", "default": 3, "min": 1, "max": 9},
+        {"name": "blizzard", "type": "bool", "default": false},
+        {"name": "tracks", "type": "bool", "default": true, "scope": "client"},
+        {"name": "flakes", "type": "choice", "default": "some", "choices": ["none", "some", "many"], "scope": "client"},
+        {"name": "glare", "type": "int", "default": 40, "min": 0, "max": 100, "scope": "client"}]}"#;
+    let snow = InstalledMod {
+        digest: sha256(json.as_bytes()),
+        manifest: Arc::new(read_checked(json.as_bytes()).unwrap()),
+    };
+    let scan = || {
+        Msg::Mods(ModMsg::Scanned(Ok(ModScan {
+            number: 0,
+            store: "/store".into(),
+            mods: vec![snow.clone()],
+            commanders: HashMap::new(),
+            downloaded: Default::default(),
+        })))
+    };
+    let mut pair = room(4);
+    pass(&mut pair, 0, scan());
+    pass(&mut pair, 0, Msg::Mods(ModMsg::Add(snow.digest)));
+    for at in [0, 1] {
+        pass(&mut pair, at, scan());
+    }
+    let set = |name: &str, v: &str| Msg::Mods(ModMsg::Set(0, name.into(), v.into()));
+    pass(&mut pair, 0, set("blizzard", "1"));
+    pass(&mut pair, 1, scan());
+    pass(&mut pair, 1, set("tracks", "0"));
+    pass(&mut pair, 1, set("flakes", "many"));
+    for at in [0, 1] {
+        pass(&mut pair, at, Msg::RoomRules(true));
+    }
+    shot("own-mod-settings-host", "Rust", WIDE, &pair[0].0);
+    shot("own-mod-settings-guest", "Ember", WIDE, &pair[1].0);
+    let phone = Size::new(360.0, 640.0);
+    shot("own-mod-settings-narrow", "Frost", phone, &pair[1].0);
+}
+
+#[test]
 fn a_colour_is_picked_from_its_list() {
     let pair = room(4);
     let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
@@ -1308,6 +1351,17 @@ fn shots_of_people_mods_and_settings() {
     l.update(Msg::Tab(Tab::Settings));
     shot("settings", "Frost", Size::new(860.0, 900.0), &l);
     shot("settings-narrow", "Rust", Size::new(360.0, 640.0), &l);
+    let schema = r#"{"schema": 1, "settings": [
+        {"key": "size", "label": "Match size", "help": "The size matches run at.", "type": "size", "default": "640x480", "min": "640x480", "max": "7680x4320", "choices": ["native"]},
+        {"key": "graphics_card", "label": "Graphics card", "help": "On a PC with two: display runs btm on the one that shows the screen, fast on the fastest, for mods with heavy shaders.", "type": "choice", "default": "display", "choices": ["display", "fast"]},
+        {"key": "gpu_renderer", "label": "GPU renderer", "help": "Draw the game on the graphics adapter.", "type": "bool", "default": false}]}"#;
+    l.update(Msg::BtmSettings(Ok(BtmSettings {
+        path: "/home/me/.config/btm/btm-config.toml".into(),
+        settings: parse_schema(schema).unwrap(),
+        values: [("graphics_card".to_string(), Value::Text("fast".into()))].into(),
+        in_file: ["graphics_card".to_string()].into(),
+    })));
+    shot("settings-btm", "Frost", Size::new(860.0, 1300.0), &l);
 }
 
 /// A lobby with one installed mod for each of `names`, all of which have a newer version.

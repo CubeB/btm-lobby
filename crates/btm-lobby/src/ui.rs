@@ -2644,6 +2644,15 @@ fn btm_setting<'a>(lobby: &Lobby, s: &'a Setting) -> Element<'a, Msg> {
             }
             line.into()
         }
+        (Kind::Choice { choices, .. }, Value::Text(t)) => row![
+            text(s.label.as_str()),
+            pick_list(choices.as_slice(), Some(t.clone()), move |v| {
+                Msg::BtmSetting(key.clone(), Value::Text(v))
+            }),
+        ]
+        .spacing(GAP)
+        .align_y(Alignment::Center)
+        .into(),
         (_, v) => checkbox(*v == Value::Bool(true))
             .label(s.label.as_str())
             .on_toggle(move |on| Msg::BtmSetting(key.clone(), Value::Bool(on)))
@@ -3533,8 +3542,15 @@ fn room_mod_row(
             .push(step("Remove", true, ModMsg::Remove(at)));
     }
     let mut col = column![line, mod_author(lobby, &r.label)].spacing(4.0);
-    for s in r.settings {
+    let (own, shared): (Vec<_>, Vec<_>) = r.settings.into_iter().partition(|s| s.own);
+    for s in shared {
         col = col.push(mod_setting(at, s, edit));
+    }
+    if !own.is_empty() {
+        col = col.push(small("Only for you, and kept for your next games:"));
+    }
+    for s in own {
+        col = col.push(mod_setting(at, s, true));
     }
     col.into()
 }
