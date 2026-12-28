@@ -33,7 +33,7 @@ use btm_lobby::lobby::{
     AfterDownload, BtmChoice, BtmSettingsState, BtmState, Connection, GameSearch, GuestPhase,
     HostForm, JoinPrompt, JoinRule, Lobby, MapList, MapPicker, Msg, NO_MAPS_LEFT, NOSTR_URL, Page,
     REJOIN_CHOICES, ReleaseList, ReleaseOption, RequestRow, SeatRow, Session, Tab, Trust,
-    VersionCheck, short_npub,
+    VersionCheck, WATCH_DELAYS, WATCH_RULES, WatchSetting, short_npub,
 };
 use btm_lobby::manifest::SettingKind;
 use btm_lobby::maps::{MapInfo, MapSource};
@@ -46,6 +46,7 @@ use iced::{Alignment, Border, Color, ContentFit, Element, Fill, Length, Size, Th
 use lobby_core::PublicKey;
 use lobby_core::marks::Subject;
 use lobby_core::mods::{TOPICS_MAX, Topic};
+use lobby_core::protocol::ListingState;
 use lobby_core::protocol::{Build, Listing, MAP_MAX, MAX_TEAM, SeatKind, Side};
 use lobby_core::room::DECLINES_MAX;
 use lobby_net::{BtmLog, Outcome};
@@ -226,6 +227,7 @@ fn window(lobby: &Lobby, size: Size) -> Element<'_, Msg> {
                 colors::picker(lobby, p, narrow)
             }
             (None, None, None) if lobby.is_rules_open() => rules(lobby, narrow),
+            (None, None, None) if lobby.is_watching() => watch_room(lobby, narrow),
             (None, None, None) => room(lobby, narrow),
         },
         Page::Match => running(lobby, narrow),
@@ -556,6 +558,9 @@ fn rules(lobby: &Lobby, narrow: bool) -> Element<'_, Msg> {
         let rule = join_rule_picker(h.join_rule, Msg::JoinRule);
         parts.push(theme::field("Who can join", "", rule, narrow));
     }
+    if let Some(w) = lobby.watch_setting() {
+        parts.push(theme::field("Watching", "", watch_rules(w), narrow));
+    }
     parts.push(theme::list_field("Mods", room_mods(lobby), narrow));
     parts.push(theme::field(
         "Banned units",
@@ -566,6 +571,85 @@ fn rules(lobby: &Lobby, narrow: bool) -> Element<'_, Msg> {
     strip(theme::parts(parts), narrow)
         .padding([PAD, 0.0])
         .into()
+}
+
+/// "Let people watch", with who may and how far behind, as the host sets it and guests read it.
+fn watch_rules(w: WatchSetting) -> Element<'static, Msg> {
+    let behind = match w.delay {
+        0 => "Watchers see the match as it happens.".to_string(),
+        s => format!("Watchers see the match {} behind the players.", KeptFor(s)),
+    };
+    if !w.mine {
+        let says = match w.on {
+            true => format!("People may watch this match. {behind}"),
+            false => "Nobody can watch this match.".to_string(),
+        };
+        return text(says).into();
+    }
+    let mut col = column![
+        checkbox(w.on)
+            .label("Let people watch")
+            .on_toggle(Msg::WatchOn)
+    ]
+    .spacing(GAP);
+    if let Some(who) = w.who.filter(|_| w.on) {
+        let who = pick_list(WATCH_RULES.map(RuleOpt).to_vec(), Some(RuleOpt(who)), |r| {
+            Msg::WatchWho(r.0)
+        })
+        .width(190);
+        let delay = pick_list(
+            WATCH_DELAYS.map(Behind).to_vec(),
+            Some(Behind(w.delay)),
+            |d| Msg::WatchDelay(d.0),
+        )
+        .width(190);
+        col = col
+            .push(row![who, delay].spacing(GAP * 2.0).wrap())
+            .push(small(behind));
+    }
+    col.into()
+}
+
+/// The room of a player who only watches: no seats, and nothing to choose.
+fn watch_room(lobby: &Lobby, narrow: bool) -> Element<'_, Msg> {
+    let status = lobby
+        .room_status()
+        .unwrap_or_else(|| "Getting ready to watch…".into());
+    let mut col = column![theme::light(heading(status, theme::NAME), narrow)];
+    if let Some(why) = lobby.room_mods_problem() {
+        let says = selectable(text(why).style(text::warning));
+        col = col.push(strip(says, narrow).padding([4.0, 0.0]));
+    }
+    if lobby.can_download_mods() {
+        let line = row![
+            text("The match plays with mods you don't have.").width(Fill),
+            button("Install mods").on_press(act(ModMsg::Download)),
+        ]
+        .align_y(Alignment::Center);
+        col = col.push(theme::news(line, narrow));
+    }
+    let mut about = column![
+        heading(lobby.room_title().to_string(), theme::NAME),
+        text(lobby.room_map().to_string()),
+    ]
+    .spacing(GAP);
+    if let Some(w) = lobby.watch_setting() {
+        about = about.push(watch_rules(w));
+    }
+    col.push(strip(about, narrow).padding([PAD, 0.0])).into()
+}
+
+/// How far behind the players watchers are, in seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Behind(u32);
+
+impl fmt::Display for Behind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            0 => f.write_str("No delay"),
+            s => write!(f, "{} behind", KeptFor(s)),
+        }
+    }
 }
 
 /// How long a dropped player's seat is kept, in seconds.
@@ -620,6 +704,9 @@ fn stop_button(lobby: &Lobby) -> Element<'_, Msg> {
 }
 
 fn outcome_title(lobby: &Lobby) -> String {
+    if lobby.outcome().is_some_and(|f| f.watched) {
+        return "Watching".to_string();
+    }
     match lobby.outcome().and_then(|f| f.outcome.as_ref()) {
         Some(Outcome::Finished) => "The match ended",
         Some(Outcome::Desync) => "The match went out of sync",
@@ -827,6 +914,9 @@ fn header(lobby: &Lobby, width: f32) -> Element<'_, Msg> {
                 if lobby.is_rules_open() {
                     let done = button("Back to room").on_press(Msg::RoomRules(false));
                     return top("Rules and mods".into(), vec![done.into()], narrow);
+                }
+                if lobby.is_watching() {
+                    return top("Watching".into(), vec![leave_button(lobby)], narrow);
                 }
                 return room_header(lobby, narrow);
             }
@@ -1735,6 +1825,10 @@ fn game_row(lobby: &Lobby, l: Listing, lit: bool, narrow: bool) -> Element<'_, M
         None => (Some("on a btm unknown to this lobby".to_string()), false),
     };
     more.extend(needs);
+    let running = l.content.watch && l.content.state == ListingState::Started;
+    if running {
+        more.insert(0, "match running".to_string());
+    }
     let bookmark = l.content.mods.as_deref().filter(|m| !m.is_empty() && lit);
     let bookmark = bookmark.map(|m| {
         let of = ModsOf::Listing {
@@ -1756,10 +1850,22 @@ fn game_row(lobby: &Lobby, l: Listing, lit: bool, narrow: bool) -> Element<'_, M
         (false, true) => "Ask to join",
         (false, false) => "Join",
     };
-    let on = lobby.can_join(&l).then(|| Msg::Join {
-        game: l.game.clone(),
-        host: l.host,
-    });
+    let label = match (running, get) {
+        (true, true) => "Get and watch",
+        (true, false) => "Watch",
+        (false, _) => label,
+    };
+    let on = if running {
+        lobby.can_watch(&l).then(|| Msg::Watch {
+            game: l.game.clone(),
+            host: l.host,
+        })
+    } else {
+        lobby.can_join(&l).then(|| Msg::Join {
+            game: l.game.clone(),
+            host: l.host,
+        })
+    };
     let action = if lit {
         button(label).on_press_maybe(on)
     } else {
@@ -2090,10 +2196,16 @@ fn running(lobby: &Lobby, narrow: bool) -> Element<'_, Msg> {
     let state = match lobby.btm() {
         BtmState::Starting => "Starting btm…",
         BtmState::Running if lobby.is_playing_alone() => "btm is running",
+        BtmState::Running if lobby.is_watching() => "Watching the match",
         BtmState::Running => "The match is running",
         BtmState::Idle => "btm has stopped",
     };
-    let (about, hint) = if lobby.is_playing_alone() {
+    let (about, hint) = if lobby.is_watching() {
+        (
+            Some(small(lobby.room_title())),
+            "Leave the lobby open. It goes back to the games when you close btm.",
+        )
+    } else if lobby.is_playing_alone() {
         (
             None,
             "Leave the lobby open. It goes back to the single-player page when you close the game.",

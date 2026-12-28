@@ -168,6 +168,7 @@ fn read(game: &str, net_out: PathBuf) -> Option<Saved> {
             net_out,
             invite: f.invite,
             rejoin: true,
+            watch: false,
         },
         seen: f.seen,
     })
@@ -234,6 +235,7 @@ mod tests {
                 net_out: config.join(RUNS_DIR).join(GAME),
                 invite: "BTM-AAAA".into(),
                 rejoin: true,
+                watch: false,
             },
             seen,
         }

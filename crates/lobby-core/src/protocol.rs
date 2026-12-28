@@ -61,6 +61,9 @@ pub const TITLE_MAX: usize = 64;
 pub const MAP_MAX: usize = 64;
 /// The longest time a dropped player's seat is kept, in seconds, as btm's `--rejoin-secs` allows.
 pub const REJOIN_MAX: u32 = 3600;
+/// The longest a watcher sees a match behind its players, in seconds, as btm's `--watch-delay`
+/// allows.
+pub const WATCH_DELAY_MAX: u32 = 600;
 
 pub fn listing_kind() -> Kind {
     Kind::from_u16(LISTING_KIND)
@@ -221,6 +224,9 @@ pub struct ListingContent {
     pub mods_rev: u64,
     pub seats: Vec<Seat>,
     pub state: ListingState,
+    /// The running match may be watched, by those the host's rule lets in.
+    #[serde(default, with = "bool01", skip_serializing_if = "std::ops::Not::not")]
+    pub watch: bool,
 }
 
 /// A listing as received: content plus what the event says.
@@ -383,6 +389,33 @@ pub enum Body {
         /// they can't; missing when the host's lobby or btm doesn't say.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rejoin: Option<u32>,
+        /// People may watch the match, this many seconds behind the players.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        watch: Option<u32>,
+    },
+    /// Asks to watch the running match.
+    Watch {
+        name: String,
+        /// The watcher's build, as [`Build::wire`] writes it.
+        btm: String,
+    },
+    /// The host's rule let the sender of a `watch` in: what its btm needs. `launch` follows once
+    /// the host's btm knows the watcher's address.
+    Watching {
+        invite: String,
+        map: String,
+        #[serde(with = "bool01")]
+        commander_death: bool,
+        #[serde(
+            default = "mods::field::empty",
+            deserialize_with = "mods::field::deserialize",
+            skip_serializing_if = "mods::field::is_empty"
+        )]
+        mods: Option<Vec<RoomMod>>,
+        #[serde(default)]
+        mods_rev: u64,
+        /// How far behind the players it is, in seconds.
+        delay: u32,
     },
     /// The guest is ready to play, or no longer is, as asked with `rev` in its seat.
     Ready {
@@ -438,10 +471,19 @@ impl Body {
     /// Cleans the text a peer wrote, which the lobby shows.
     fn clean(&mut self) {
         match self {
-            Body::Join { name, .. } => *name = clean_name(name),
+            Body::Join { name, .. } | Body::Watch { name, .. } => *name = clean_name(name),
+            Body::Watching { map, delay, .. } => {
+                *map = clean_text(map, MAP_MAX);
+                *delay = (*delay).min(WATCH_DELAY_MAX);
+            }
             Body::Room {
-                seats, map, rejoin, ..
+                seats,
+                map,
+                rejoin,
+                watch,
+                ..
             } => {
+                *watch = watch.map(|secs| secs.min(WATCH_DELAY_MAX));
                 *rejoin = rejoin.map(|secs| secs.min(REJOIN_MAX));
                 clean_seat_names(seats);
                 *map = clean_text(map, MAP_MAX);
@@ -473,6 +515,8 @@ const TYPES: &[&str] = &[
     "closed",
     "mods_ready",
     "ready",
+    "watch",
+    "watching",
 ];
 
 /// One message between lobbies.
@@ -541,7 +585,7 @@ impl Message {
                 Err(Error::Protocol("chat line too long".into()))
             }
             Body::Room { seats, .. } => check_seats(seats),
-            Body::Join { btm, .. } => check_btm(btm),
+            Body::Join { btm, .. } | Body::Watch { btm, .. } => check_btm(btm),
             Body::Accept { slot, .. } if usize::from(*slot) >= MAX_SEATS => {
                 Err(Error::Protocol("slot out of range".into()))
             }
@@ -903,6 +947,7 @@ mod tests {
             mods: Some(vec![RoomMod::new(crate::mods::Digest([7; 32]))]),
             mods_rev: 3,
             state: ListingState::Open,
+            watch: false,
         }
     }
 
@@ -1090,6 +1135,7 @@ mod tests {
                 started: false,
                 own_colors: false,
                 rejoin: None,
+                watch: None,
             },
             Body::Room {
                 seats: vec![],
@@ -1102,6 +1148,7 @@ mod tests {
                 started: true,
                 own_colors: true,
                 rejoin: None,
+                watch: None,
             },
             Body::Ready {
                 rev: 2,
@@ -1208,6 +1255,7 @@ mod tests {
             Body::Room {
                 own_colors: false,
                 rejoin: None,
+                watch: None,
                 ..
             }
         ));
@@ -1653,6 +1701,7 @@ mod tests {
             started: false,
             own_colors: false,
             rejoin: None,
+            watch: None,
         }) {
             Body::Room { seats, map, .. } => {
                 assert_eq!(seats[1].name.as_deref(), Some("xy"));
@@ -1677,6 +1726,7 @@ mod tests {
             started: false,
             own_colors: false,
             rejoin: None,
+            watch: None,
         };
         assert!(Message::from_json(&Message::new(G, body).to_json()).is_err());
         let mut c = content();

@@ -286,6 +286,7 @@ fn game(n: u64, host: PublicKey, title: &str, map: &str, seats: [usize; 2], btm:
         created_at: NOW - n,
         expires_at: Some(NOW + 120),
         content: ListingContent {
+            watch: false,
             title: title.into(),
             map: map.into(),
             commander_death: false,
@@ -1144,6 +1145,7 @@ fn shots_of_coming_back_into_a_match() {
     let flags = Msg::MatchFlags {
         token,
         rejoin: true,
+        watch: false,
     };
     pass(&mut pair, 0, flags);
     pass(&mut pair, 0, Msg::RoomRules(true));
@@ -1168,6 +1170,57 @@ fn shots_of_coming_back_into_a_match() {
     shot("rejoin-outcome-narrow", "Rust", narrow, &pair[1].0);
     pass(&mut pair, 1, Msg::CloseOutcome);
     shot("rejoin-games", "Lagoon", WIDE, &pair[1].0);
+}
+
+#[test]
+#[ignore = "draws pictures"]
+fn shots_of_watching_a_match() {
+    let mut pair = room(3);
+    let token = match pair[0].0.session() {
+        Session::Host(h) => h.token,
+        s => panic!("{s:?}"),
+    };
+    let flags = Msg::MatchFlags {
+        token,
+        rejoin: true,
+        watch: true,
+    };
+    pass(&mut pair, 0, flags);
+    pass(&mut pair, 0, Msg::WatchOn(true));
+    pass(&mut pair, 0, Msg::WatchWho(JoinRule::Everyone));
+    pass(&mut pair, 0, Msg::RoomRules(true));
+    pass(&mut pair, 1, Msg::RoomRules(true));
+    shot("watch-room-rules-host", "Rust", WIDE, &pair[0].0);
+    shot("watch-room-rules-guest", "Rust", WIDE, &pair[1].0);
+    pass(&mut pair, 1, Msg::Ready(true));
+    pass(&mut pair, 0, Msg::Start);
+    pass(&mut pair, 0, Msg::BtmStarted(Ok(())));
+    let (mut viewer, _) = lobby("Onlooker");
+    let host = pair[0].1;
+    let content = match pair[0].0.session() {
+        Session::Host(h) => h.room.as_ref().expect("a room").listing(),
+        s => panic!("{s:?}"),
+    };
+    let game = match pair[0].0.session() {
+        Session::Host(h) => h.room.as_ref().expect("a room").game().to_string(),
+        s => panic!("{s:?}"),
+    };
+    viewer.update(Msg::Listing(Listing {
+        game: game.clone(),
+        host,
+        created_at: NOW,
+        expires_at: Some(NOW + 120),
+        content,
+    }));
+    shot("watch-games", "Lagoon", WIDE, &viewer);
+    shot(
+        "watch-games-narrow",
+        "Lagoon",
+        Size::new(360.0, 640.0),
+        &viewer,
+    );
+    viewer.update(Msg::Watch { game, host });
+    shot("watch-room", "Ember", WIDE, &viewer);
 }
 
 #[test]

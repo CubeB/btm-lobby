@@ -1691,6 +1691,7 @@ fn friends_following_and_followers() {
         created_at,
         expires_at: Some(NOW + 120),
         content: lobby_core::protocol::ListingContent {
+            watch: false,
             title: "t".into(),
             map: "m".into(),
             commander_death: true,
@@ -1750,6 +1751,7 @@ fn a_listing_whose_game_id_is_not_16_hex_digits_is_dropped() {
             created_at: NOW,
             expires_at: Some(NOW + 120),
             content: lobby_core::protocol::ListingContent {
+                watch: false,
                 title: "t".into(),
                 map: "m".into(),
                 commander_death: true,
@@ -2964,6 +2966,7 @@ fn a_guest_does_not_start_btm_with_an_invite_it_cannot_read() {
     w.send(
         gk,
         from_host(lobby_core::protocol::Body::Room {
+            watch: None,
             seats,
             map: "m".into(),
             commander_death: false,
@@ -3359,6 +3362,7 @@ fn a_listing_whose_build_cannot_be_read_cannot_be_joined() {
         created_at: NOW,
         expires_at: Some(NOW + 120),
         content: ListingContent {
+            watch: false,
             title: "old".into(),
             map: "Painted Desert".into(),
             commander_death: true,
@@ -9306,6 +9310,7 @@ fn playing() -> (World, PublicKey, PublicKey) {
         Msg::MatchFlags {
             token,
             rejoin: true,
+            watch: true,
         },
     );
     assert_eq!(w.get(&gk).rejoin_setting(), Some((300, false)));
@@ -9504,4 +9509,91 @@ fn what_is_kept_while_btm_runs_is_offered_after_a_restart() {
     w3.send(key, Msg::RejoinLoaded(Some(Box::new(offer))));
     assert!(w3.get(&key).rejoin_offer().is_none());
     assert!(kinds(&w3.take(&key)).contains(&"rejoin-remove"));
+}
+
+/// A running match that may be watched by `who`, and a third lobby that asks to.
+fn asks_to_watch(who: JoinRule) -> (World, PublicKey, PublicKey) {
+    let (mut w, hk, gk) = seated();
+    let token = match w.get(&hk).session() {
+        Session::Host(h) => h.token,
+        s => panic!("{s:?}"),
+    };
+    w.send(
+        hk,
+        Msg::MatchFlags {
+            token,
+            rejoin: false,
+            watch: true,
+        },
+    );
+    assert!(!w.get(&hk).watch_setting().unwrap().on, "off by default");
+    w.send(hk, Msg::WatchOn(true));
+    w.send(hk, Msg::WatchWho(who));
+    w.send(hk, Msg::WatchDelay(60));
+    assert_eq!(w.get(&gk).watch_setting().map(|s| s.delay), Some(60));
+    let (lobby, wk) = ready("Watcher");
+    w.add(lobby, wk);
+    w.take(&hk);
+    w.send(hk, Msg::Start);
+    let watchers = w.take(&hk).into_iter().find_map(|e| match e {
+        Effect::StartHost { launch, .. } => launch.watch,
+        _ => None,
+    });
+    assert_eq!(watchers.map(|w| (w.max, w.delay)), Some((8, 60)));
+    w.send(hk, Msg::BtmStarted(Ok(())));
+    w.send(gk, Msg::BtmStarted(Ok(())));
+    w.take(&hk);
+    let listing = w.get(&wk).games()[0].clone();
+    assert!(w.get(&wk).can_watch(&listing) && !w.get(&wk).can_join(&listing));
+    w.send(
+        wk,
+        Msg::Watch {
+            game: listing.game,
+            host: hk,
+        },
+    );
+    let token = token_of(&w.take(&wk));
+    w.send(
+        wk,
+        Msg::Discovered {
+            token,
+            result: Ok(net(50002)),
+        },
+    );
+    (w, hk, wk)
+}
+
+#[test]
+fn a_stranger_is_not_let_watch_by_a_friends_only_room() {
+    let (mut w, hk, wk) = asks_to_watch(JoinRule::Friends);
+    assert!(matches!(w.get(&wk).session(), Session::None));
+    assert_eq!(w.get(&wk).page(), Page::Games);
+    assert!(!kinds(&w.take(&hk)).contains(&"tell-btm"));
+}
+
+#[test]
+fn a_watcher_starts_btm_once_the_host_knows_its_address() {
+    let (mut w, hk, wk) = asks_to_watch(JoinRule::Everyone);
+    let told = w.take(&hk);
+    assert!(kinds(&told).contains(&"tell-btm"), "{told:?}");
+    let launch = w
+        .take(&wk)
+        .into_iter()
+        .find_map(|e| match e {
+            Effect::StartGuest { launch, .. } => Some(launch),
+            _ => None,
+        })
+        .expect("a StartGuest");
+    assert!(launch.watch && !launch.rejoin);
+    assert!(w.get(&wk).is_watching());
+    w.send(wk, Msg::BtmStarted(Ok(())));
+    w.take(&wk);
+    w.send(wk, ended(Outcome::Finished, Some(0)));
+    let outcome = w.get(&wk).outcome().unwrap();
+    assert!(outcome.watched);
+    assert_eq!(outcome.text, "You stopped watching.");
+    assert!(w.get(&wk).rejoin_offer().is_none());
+    // the players' match goes on
+    assert!(!kinds(&w.take(&hk)).contains(&"kill"));
+    assert!(matches!(w.get(&hk).session(), Session::Host(_)));
 }

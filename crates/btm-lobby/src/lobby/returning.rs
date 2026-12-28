@@ -28,7 +28,7 @@ pub(super) fn tell_btm(h: &HostSession, heard: Heard) -> Option<Effect> {
 }
 
 /// The reply codes for a newcomer at `addr`, and at `lan` when it is near.
-fn reply_codes(
+pub(super) fn reply_codes(
     h: &HostSession,
     net: &NetInfo,
     addr: SocketAddrV4,
@@ -85,7 +85,7 @@ impl Lobby {
         self.with_room(|r| r.set_rejoin_secs(kept))
     }
 
-    pub(super) fn match_flags(&mut self, token: u64, rejoin: bool) -> Vec<Effect> {
+    pub(super) fn match_flags(&mut self, token: u64, rejoin: bool, watch: bool) -> Vec<Effect> {
         let Session::Host(h) = &mut self.session else {
             return Vec::new();
         };
@@ -93,11 +93,14 @@ impl Lobby {
             return Vec::new();
         }
         h.takes_rejoin = rejoin;
+        h.takes_watch = watch;
         let kept = rejoin.then_some(h.rejoin_secs);
         if h.room.is_none() {
             return Vec::new();
         }
-        self.with_room(|r| r.set_rejoin_secs(kept))
+        let mut fx = self.with_room(|r| r.set_rejoin_secs(kept));
+        fx.extend(self.apply_watch());
+        fx
     }
 
     /// Gives up the seat that is kept, and removes what is on disk of it.
@@ -153,6 +156,7 @@ impl Lobby {
                 code: None,
                 lockstep: None,
                 log: None,
+                watched: false,
             });
             self.page = Page::Outcome;
         }
@@ -165,6 +169,10 @@ impl Lobby {
         let Session::Guest(g) = &self.session else {
             return Vec::new();
         };
+        // a watcher has no seat to come back to
+        if g.view.is_watching() {
+            return Vec::new();
+        }
         // without the exit code nothing is known, and what is kept stays
         let Ok(ended) = result else {
             return Vec::new();
@@ -194,7 +202,7 @@ impl Lobby {
         let Session::Guest(g) = &self.session else {
             return None;
         };
-        let mut launch = g.launch.clone()?;
+        let mut launch = g.launch.clone().filter(|l| !l.watch)?;
         launch.rejoin = true;
         Some(Saved {
             game: g.view.game().to_string(),
@@ -273,6 +281,7 @@ impl Lobby {
                 mods_rev: 0,
                 seats: Vec::new(),
                 state: ListingState::Started,
+                watch: false,
             },
         };
         let port = saved.launch.port;
@@ -291,6 +300,7 @@ impl Lobby {
             fallback: None,
             launch: Some(saved.launch),
             returning: true,
+            watch_addr: None,
             addr_resends: 0,
         }));
         self.outcome = None;

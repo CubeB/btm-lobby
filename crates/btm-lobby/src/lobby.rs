@@ -21,7 +21,7 @@ use lobby_core::settings::{BtmConfig, Settings, check_relay_url, clean_name, run
 use lobby_core::{Nsec, PublicKey};
 use lobby_net::{
     BtmLog, BtmVersion, Ended, GuestLaunch, HostLaunch, ModSet, Outcome, Outside, Role, Secret,
-    SingleLaunch, invite_addr, invite_code, lan_invite,
+    SingleLaunch, WATCHERS_MAX, Watchers, invite_addr, invite_code, lan_invite,
 };
 
 use crate::btm_config::{self, BtmSettings};
@@ -48,6 +48,8 @@ pub mod readme;
 mod returning;
 pub mod updates;
 mod users;
+mod watching;
+pub use watching::{DEFAULT_WATCH_DELAY, WATCH_DELAYS, WATCH_RULES, WatchSetting};
 
 use backup::{Backup, BackupMsg};
 use bans::{BanMsg, Bans};
@@ -476,9 +478,20 @@ pub enum Msg {
     MatchFlags {
         token: u64,
         rejoin: bool,
+        watch: bool,
     },
     /// How long the room keeps a dropped player's seat, in seconds; 0 for not at all.
     RejoinSecs(u32),
+    /// "Let people watch" of the hosted room.
+    WatchOn(bool),
+    WatchWho(JoinRule),
+    /// Seconds behind the players.
+    WatchDelay(u32),
+    /// Asks to watch a running match.
+    Watch {
+        game: String,
+        host: PublicKey,
+    },
     /// Goes back into the match this player was dropped from.
     Rejoin,
     RejoinLoaded(Option<Box<Offer>>),
@@ -799,6 +812,12 @@ pub struct HostSession {
     pub rejoin_secs: u32,
     /// Whether `build` can keep it, once it has said so.
     pub takes_rejoin: bool,
+    /// "Let people watch", with who may and how many seconds behind.
+    pub watch_on: bool,
+    pub watch_who: JoinRule,
+    pub watch_delay: u32,
+    /// Whether `build` can be watched, once it has said so.
+    pub takes_watch: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -838,6 +857,8 @@ pub struct GuestSession {
     pub returning: bool,
     /// The `addr`s still to send again while btm asks the host to be let back in.
     addr_resends: u8,
+    /// When a watcher last sent its address, and how often it has.
+    watch_addr: Option<(u64, u32)>,
 }
 
 #[derive(Debug)]
@@ -863,6 +884,8 @@ pub struct Finished {
     /// `lockstep.txt`, as btm wrote it.
     pub lockstep: Option<String>,
     pub log: Option<BtmLog>,
+    /// This player only watched: it was no match of theirs.
+    pub watched: bool,
 }
 
 /// A seat as the room screen shows it, with what this player may do to it.
@@ -973,6 +996,8 @@ pub struct Lobby {
     /// The run's folder that has it on disk.
     rejoin_kept: Option<PathBuf>,
     /// Rooms that closed while no room of theirs was joined: what is kept for one is no use.
+    /// The match this player asked to watch rather than join.
+    watch_wanted: Option<String>,
     closed_rooms: Vec<(PublicKey, String)>,
 }
 
@@ -1047,6 +1072,7 @@ impl Lobby {
             link: None,
             rejoin: None,
             rejoin_kept: None,
+            watch_wanted: None,
             closed_rooms: Vec::new(),
         };
         let mut fx = vec![
@@ -1590,6 +1616,12 @@ impl Lobby {
             Session::Host(h) if h.phase == HostPhase::Preparing => {
                 Some("Setting up the network…".into())
             }
+            Session::Guest(g) if g.view.is_watching() => Some(match g.phase {
+                GuestPhase::Discovering => "Setting up the network…".into(),
+                GuestPhase::Joining { .. } => "Asking the host to let you watch…".into(),
+                GuestPhase::Seated if g.watch_addr.is_some() => "Waiting for the host…".into(),
+                _ => "Getting ready to watch…".into(),
+            }),
             Session::Guest(g) => match g.phase {
                 GuestPhase::Discovering => Some("Setting up the network…".into()),
                 GuestPhase::Joining { .. } => Some("Asking the host for a seat…".into()),
@@ -2134,7 +2166,14 @@ impl Lobby {
             Msg::HostJoinRule(rule) => self.edit_host_form(|f| f.join_rule = rule),
             Msg::CreateRoom => return self.create_room(),
             Msg::PlaySingle => return self.play_single(),
-            Msg::Join { game, host } => return self.join(&game, host),
+            Msg::Join { game, host } => {
+                self.watch_wanted = None;
+                return self.join(&game, host);
+            }
+            Msg::Watch { game, host } => return self.watch(&game, host),
+            Msg::WatchOn(on) => return self.edit_watch(|h| h.watch_on = on),
+            Msg::WatchWho(who) => return self.edit_watch(|h| h.watch_who = who),
+            Msg::WatchDelay(secs) => return self.edit_watch(|h| h.watch_delay = secs),
             Msg::JoinLocal => return self.join_local(),
             Msg::CloseJoinPrompt => {
                 self.join_prompt = None;
@@ -2427,7 +2466,11 @@ impl Lobby {
                 outside,
                 lan,
             } => return self.outside_changed(token, outside, lan),
-            Msg::MatchFlags { token, rejoin } => return self.match_flags(token, rejoin),
+            Msg::MatchFlags {
+                token,
+                rejoin,
+                watch,
+            } => return self.match_flags(token, rejoin, watch),
             Msg::RejoinSecs(secs) => return self.set_rejoin_secs(secs),
             Msg::Rejoin => return self.rejoin_match(),
             Msg::RejoinLoaded(offer) => return self.rejoin_loaded(offer.map(|o| *o)),
@@ -3039,8 +3082,10 @@ impl Lobby {
             return Vec::new();
         };
         let admit = self.admit(h.join_rule);
+        let watch = self.admit(h.watch_who);
         self.with_room(|r| {
             r.set_admit(admit);
+            r.set_watch_admit(watch);
             Ok(Vec::new())
         })
     }
@@ -3087,6 +3132,10 @@ impl Lobby {
             own_colors: false,
             rejoin_secs: DEFAULT_REJOIN_SECS,
             takes_rejoin: false,
+            watch_on: false,
+            watch_who: JoinRule::Friends,
+            watch_delay: DEFAULT_WATCH_DELAY,
+            takes_watch: false,
         }));
         fx.extend(self.end_rejoin());
         self.host_form = None;
@@ -3188,6 +3237,7 @@ impl Lobby {
                 code: e.code,
                 lockstep: e.lockstep,
                 log: e.log,
+                watched: false,
             },
             Err(e) => Finished {
                 outcome: None,
@@ -3195,6 +3245,7 @@ impl Lobby {
                 code: None,
                 lockstep: None,
                 log: None,
+                watched: false,
             },
         };
         self.outcome = Some(failed);
@@ -3220,7 +3271,13 @@ impl Lobby {
         else {
             return Err(self.fail("That game is gone."));
         };
-        if !self.can_join(&listing) {
+        let watching = self.watch_wanted.as_deref() == Some(game);
+        let can = if watching {
+            self.can_watch(&listing)
+        } else {
+            self.can_join(&listing)
+        };
+        if !can {
             return Err(self.fail("You can't join that game now."));
         }
         Ok(listing)
@@ -3300,7 +3357,10 @@ impl Lobby {
             return self.fail(MODS_FIRST);
         }
         let token = self.next_token();
-        let view = GuestView::from_listing(&listing, self.me);
+        let mut view = GuestView::from_listing(&listing, self.me);
+        if self.watch_wanted.as_deref() == Some(listing.game.as_str()) {
+            view.set_watching();
+        }
         self.finding_newest = false;
         self.session = Session::Guest(Box::new(GuestSession {
             phase: GuestPhase::Discovering,
@@ -3315,6 +3375,7 @@ impl Lobby {
             launch: None,
             returning: false,
             addr_resends: 0,
+            watch_addr: None,
         }));
         self.join_prompt = None;
         self.host_form = None;
@@ -3343,6 +3404,10 @@ impl Lobby {
             Session::Host(h) => self.admit(h.join_rule),
             _ => Admit::Keys(HashSet::new()),
         };
+        let watch = match &self.session {
+            Session::Host(h) => self.watch_rule(h),
+            _ => None,
+        };
         let ok = match (&mut self.session, result) {
             (Session::Host(h), Ok(net)) if h.token == token && h.phase == HostPhase::Preparing => {
                 let setup = RoomSetup {
@@ -3362,6 +3427,7 @@ impl Lobby {
                         let _ = room.set_own_colors(h.own_colors);
                         let kept = h.takes_rejoin.then_some(h.rejoin_secs);
                         let _ = room.set_rejoin_secs(kept);
+                        let _ = room.set_watch(watch);
                         let fx = vec![Effect::HostListing {
                             game: room.game().to_string(),
                             content: room.listing(),
@@ -3389,7 +3455,11 @@ impl Lobby {
             (Session::Guest(g), Ok(net))
                 if g.token == token && g.phase == GuestPhase::Discovering =>
             {
-                let out = g.view.join(&name, &g.build.build.wire());
+                let out = if g.view.is_watching() {
+                    g.view.watch(&name, &g.build.build.wire())
+                } else {
+                    g.view.join(&name, &g.build.build.wire())
+                };
                 g.net = Some(net);
                 g.phase = GuestPhase::Joining {
                     sent_at: now,
@@ -3579,6 +3649,10 @@ impl Lobby {
         let token = h.token;
         let mut launch = launch;
         launch.rejoin_secs = h.takes_rejoin.then_some(h.rejoin_secs);
+        launch.watch = (h.takes_watch && h.watch_on).then_some(Watchers {
+            max: WATCHERS_MAX,
+            delay: h.watch_delay,
+        });
         let mut fx = host_changes(h.room.as_ref(), before, out);
         fx.push(Effect::StartHost {
             token,
@@ -3636,7 +3710,7 @@ impl Lobby {
                 // btm has no timeout of its own while waiting for players
                 let left = match (&m.message.body, room.guest(&m.sender)) {
                     (lobby_core::protocol::Body::Leave { why }, Some(g))
-                        if m.message.game == room.game() =>
+                        if m.message.game == room.game() && !room.is_watching(&m.sender) =>
                     {
                         Some((g.name.clone(), why.clone()))
                     }
@@ -3653,7 +3727,11 @@ impl Lobby {
                 if let Some(heard) = heard
                     && self.btm == BtmState::Running
                 {
-                    fx.extend(returning::tell_btm(h, heard));
+                    if h.room.as_ref().is_some_and(|r| r.is_watching(&heard.from)) {
+                        fx.extend(watching::tell_watched(h, heard));
+                    } else {
+                        fx.extend(returning::tell_btm(h, heard));
+                    }
                 }
                 if let Some(left) = left
                     && btm_busy
@@ -3721,8 +3799,15 @@ impl Lobby {
                 }
                 fx
             }
+            GuestEvent::Watching => {
+                g.phase = GuestPhase::Seated;
+                Vec::new()
+            }
             GuestEvent::Refused(reason) => {
+                let watching = g.view.is_watching();
                 let why = match reason {
+                    RefuseReason::Full if watching => "too many are watching",
+                    RefuseReason::Declined if watching => "it doesn't let you watch this match",
                     RefuseReason::Full => "the room is full",
                     RefuseReason::Started => "the match has started",
                     RefuseReason::Build => "your btm version differs from the host's",
@@ -3804,6 +3889,7 @@ impl Lobby {
                     net_out,
                     invite,
                     rejoin: false,
+                    watch: g.view.is_watching(),
                 };
                 if let Some(near) = near_invite {
                     g.fallback = Some(launch.clone());
@@ -3829,13 +3915,19 @@ impl Lobby {
         let name = self.settings.name.clone();
         let mut gave_up = None;
         if let Session::Guest(g) = &mut self.session {
+            let watching = g.view.is_watching();
             match g.phase {
                 GuestPhase::Joining { sent_at, tries } if now >= sent_at + JOIN_RESEND => {
                     if tries >= JOIN_TRIES {
                         gave_up = Some("The host didn't answer.");
                     } else {
                         let btm = g.build.build.wire();
-                        fx.push(Effect::Send(vec![g.view.join(&name, &btm)]));
+                        let again = if watching {
+                            g.view.watch(&name, &btm)
+                        } else {
+                            g.view.join(&name, &btm)
+                        };
+                        fx.push(Effect::Send(vec![again]));
                         g.phase = GuestPhase::Joining {
                             sent_at: now,
                             tries: tries + 1,
@@ -3854,7 +3946,9 @@ impl Lobby {
                 _ => {}
             }
         }
-        if let Some(why) = gave_up {
+        let (again, silent) = self.tick_watch();
+        fx.extend(again);
+        if let Some(why) = gave_up.or(silent) {
             fx.extend(self.leave());
             self.notice = Some(why.into());
         }
@@ -3949,12 +4043,14 @@ impl Lobby {
                 self.btm = BtmState::Idle;
                 self.note_match(&Err(e.clone()));
                 self.left = None;
+                let watched = self.is_watching();
                 self.finish(Finished {
                     outcome: None,
                     text: format!("btm could not start: {e}"),
                     code: None,
                     lockstep: None,
                     log: None,
+                    watched,
                 })
             }
         }
@@ -3982,6 +4078,7 @@ impl Lobby {
         self.kill_requested = false;
         let left = self.left.take();
         let kept = self.note_drop(&result);
+        let watched = self.is_watching();
         let returning = matches!(&self.session, Session::Guest(g) if g.returning);
         let finished = match result {
             Ok(e) if e.outcome == Outcome::Stopped && left.is_some() => {
@@ -3992,6 +4089,7 @@ impl Lobby {
                     code: e.code,
                     lockstep: e.lockstep.or(why),
                     log: e.log,
+                    watched,
                 }
             }
             Ok(e) => Finished {
@@ -4000,11 +4098,18 @@ impl Lobby {
                     Outcome::NeverStarted if returning => {
                         "You couldn't come back into the match.".into()
                     }
+                    Outcome::NeverStarted | Outcome::Error if watched => {
+                        "You couldn't watch the match.".into()
+                    }
+                    Outcome::Finished | Outcome::Stopped if watched => {
+                        "You stopped watching.".into()
+                    }
                     outcome => outcome.text(),
                 },
                 code: e.code,
                 lockstep: e.lockstep,
                 log: e.log,
+                watched,
             },
             Err(e) => Finished {
                 outcome: None,
@@ -4012,6 +4117,7 @@ impl Lobby {
                 code: None,
                 lockstep: None,
                 log: None,
+                watched,
             },
         };
         let mut fx = self.finish(finished);
@@ -4036,8 +4142,11 @@ impl Lobby {
                     finished.outcome,
                     None | Some(Outcome::Error) | Some(Outcome::NeverStarted)
                 );
-                // the others play on: a `leave` would have the host stop its btm
-                if never_played && !g.returning {
+                // a watcher's `leave` makes room for another
+                if g.view.is_watching() {
+                    fx.push(Effect::Send(vec![g.view.leave()]));
+                } else if never_played && !g.returning {
+                    // the others play on: a `leave` would have the host stop its btm
                     fx.push(Effect::Send(vec![
                         g.view.leave_because(Some(why_never_played(&finished))),
                     ]));
@@ -4156,6 +4265,7 @@ fn host_launch(
     net_out: PathBuf,
 ) -> HostLaunch {
     HostLaunch {
+        watch: None,
         btm,
         game_dir,
         port: net.port,

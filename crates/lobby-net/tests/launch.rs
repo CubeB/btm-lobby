@@ -188,6 +188,7 @@ fn host(net_out: PathBuf) -> HostLaunch {
         name: "host".into(),
         net_out,
         rejoin_secs: None,
+        watch: None,
     }
 }
 
@@ -202,6 +203,7 @@ fn guest(net_out: PathBuf) -> GuestLaunch {
         net_out,
         invite: " BTM-AAAA-BBBB \n".into(),
         rejoin: false,
+        watch: false,
     }
 }
 

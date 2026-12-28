@@ -15,6 +15,10 @@ pub const LOCKSTEP_FILE: &str = "lockstep.txt";
 pub const REJOIN_FILE: &str = "rejoin.txt";
 /// The longest time a seat is kept, as `--rejoin-secs` allows.
 pub const REJOIN_SECS_MAX: u32 = 3600;
+/// The most `--watchers` allows.
+pub const WATCHERS_MAX: u32 = 8;
+/// The longest `--watch-delay`, in seconds.
+pub const WATCH_DELAY_MAX: u32 = 600;
 /// Lines written to btm's stdin that wait for it to read them; more are dropped.
 const STDIN_QUEUE: usize = 32;
 /// Development knob, not part of the contract: whitespace-separated arguments appended to btm's command line.
@@ -141,6 +145,16 @@ pub struct HostLaunch {
     /// `--rejoin-secs`, how long a dropped player's seat is kept, 0 for not at all; `None` for a
     /// btm that doesn't know the flag.
     pub rejoin_secs: Option<u32>,
+    /// `--watchers` and `--watch-delay`, when people may watch the match.
+    pub watch: Option<Watchers>,
+}
+
+/// How many may watch a host's match, and how far behind the players.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Watchers {
+    pub max: u32,
+    /// Seconds.
+    pub delay: u32,
 }
 
 /// A guest's btm (docs/DESIGN.md 3.2). The invite code goes to btm's stdin, which is closed after it.
@@ -157,6 +171,8 @@ pub struct GuestLaunch {
     pub invite: String,
     /// `--rejoin`: back into the match that `net_out` has the ticket of.
     pub rejoin: bool,
+    /// `--watch`: watches the match, with no seat, so `slot` isn't passed.
+    pub watch: bool,
 }
 
 /// A btm that opens its own menus, for playing alone (docs/DESIGN.md 3.9).
@@ -301,6 +317,15 @@ impl HostLaunch {
             }
             a.extend(["--rejoin-secs".into(), secs.to_string().into()]);
         }
+        if let Some(w) = self.watch {
+            if w.max > WATCHERS_MAX || w.delay > WATCH_DELAY_MAX {
+                return Err(bad(format!(
+                    "at most {WATCHERS_MAX} watch, at most {WATCH_DELAY_MAX} s behind"
+                )));
+            }
+            a.extend(["--watchers".into(), w.max.to_string().into()]);
+            a.extend(["--watch-delay".into(), w.delay.to_string().into()]);
+        }
         a.extend(self.mods.args()?);
         Ok(a)
     }
@@ -333,16 +358,24 @@ impl GuestLaunch {
             "--game".into(),
             self.game_dir.clone().into(),
             "--join".into(),
+        ];
+        if self.watch {
+            a.push("--watch".into());
+        }
+        a.extend([
             "--port".into(),
             self.port.to_string().into(),
             "--no-stun".into(),
-            "--slot".into(),
-            self.slot.to_string().into(),
+        ]);
+        if !self.watch {
+            a.extend(["--slot".into(), self.slot.to_string().into()]);
+        }
+        a.extend([
             "--name".into(),
             self.name.clone().into(),
             "--net-out".into(),
             self.net_out.clone().into(),
-        ];
+        ]);
         a.extend(self.mods.args()?);
         if self.rejoin {
             a.push("--rejoin".into());
@@ -712,6 +745,7 @@ mod tests {
             name: "oscar".into(),
             net_out: "/runs/abc".into(),
             rejoin_secs: None,
+            watch: None,
         }
     }
 
@@ -891,9 +925,20 @@ mod tests {
             net_out: "/runs/x".into(),
             invite: "BTM-0000".into(),
             rejoin: false,
+            watch: false,
         };
         assert_eq!(strs(g.args().unwrap()), "--game /games/ta --join --port 51000 --no-stun --slot 2 --name guest --net-out /runs/x".split(' ').collect::<Vec<_>>());
         let mut back = g.clone();
+        let mut watching = back.clone();
+        watching.watch = true;
+        let a: Vec<String> = watching
+            .args()
+            .unwrap()
+            .iter()
+            .map(|w| w.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(a[2..4], ["--join", "--watch"]);
+        assert!(!a.contains(&"--slot".to_string()));
         back.rejoin = true;
         let a = strs(back.args().unwrap());
         assert_eq!(a.last().map(String::as_str), Some("--rejoin"));

@@ -141,6 +141,12 @@ pub fn btm_takes_rejoin(btm: &Path) -> Result<bool, Error> {
     knows_flag(btm, "--rejoin-secs", "0")
 }
 
+/// Whether btm knows `--watchers`, and with it `--join --watch` (docs/DESIGN.md 3.11). Blocks up
+/// to 10 s.
+pub fn btm_takes_watch(btm: &Path) -> Result<bool, Error> {
+    knows_flag(btm, "--watchers", "0")
+}
+
 /// Whether btm knows a host's flag: without `--host` none is started, and one that doesn't know
 /// it says `unknown argument`.
 fn knows_flag(btm: &Path, flag: &str, value: &str) -> Result<bool, Error> {
