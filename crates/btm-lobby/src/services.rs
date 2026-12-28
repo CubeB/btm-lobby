@@ -781,6 +781,13 @@ impl Services {
                 };
                 mods(ModMsg::Published(result))
             }),
+            ModEffect::Withdraw { id, last } => Box::pin(async move {
+                let result = match s.client() {
+                    Some(c) => c.withdraw_mod(&id, last).await.map_err(|e| e.to_string()),
+                    None => Err("not connected to a relay".into()),
+                };
+                mods(ModMsg::Withdrawn(result))
+            }),
             ModEffect::Support(program) => Box::pin(async move {
                 let p = program.clone();
                 let result = blocking(move || mod_support(&p)).await;
@@ -1030,6 +1037,10 @@ impl Services {
             Effect::FetchReleases => Box::pin(async move {
                 let result = blocking(builds::fetch_releases).await.map(Arc::new);
                 Some(Msg::Releases(result))
+            }),
+            Effect::LookForBtm => Box::pin(async move {
+                let result = blocking(builds::fetch_releases).await.map(Arc::new);
+                Some(Msg::LookedForBtm(result))
             }),
             Effect::ScanBuilds => {
                 let versions = self.inner.versions.clone();

@@ -1465,6 +1465,34 @@ fn shots_of_mod_updates() {
     shot("mods-updates", "Rust", WIDE, &l);
 }
 
+#[test]
+#[ignore = "writes pictures to $BTM_LOBBY_SHOTS"]
+fn shots_of_taking_a_mod_down() {
+    let (mut l, me) = lobby("Vesper");
+    let mut versions = mods(&mut l);
+    // the first of them is the player's own
+    versions[0].author = me;
+    let fx = l.update(Msg::Mods(ModMsg::Refresh));
+    let token = fx.into_iter().find_map(|e| match e {
+        Effect::Mods(ModEffect::Catalog { token, .. }) => Some(token),
+        _ => None,
+    });
+    l.update(Msg::Mods(ModMsg::Catalog {
+        token: token.expect("a catalog query"),
+        result: Ok((Vec::new(), versions)),
+    }));
+    let mut rows = l.mod_rows().into_iter();
+    let mut row = rows.find(|r| r.label.author == Some(me)).unwrap();
+    row.readme = Some(README.into());
+    let open = ReadmeMsg::Open(Box::new(row));
+    l.update(Msg::Mods(ModMsg::Readme(open)));
+    shot("mod-page-own", "Rust", WIDE, &l);
+    l.update(Msg::Mods(ModMsg::AskWithdraw(Some("mod-1".into()))));
+    shot("mod-take-down", "Rust", WIDE, &l);
+    let narrow = Size::new(360.0, 640.0);
+    shot("mod-take-down-narrow", "Rust", narrow, &l);
+}
+
 /// The line about newer versions leads to them.
 #[test]
 fn the_line_about_updates_opens_the_installed_mods() {
@@ -1859,6 +1887,52 @@ fn shots_of_installing_and_updating() {
         mods: None,
     })))));
     shot("update-offer", "Lagoon", WIDE, &l);
+}
+
+/// A lobby with btm v0.2.0 that has seen v0.3.0 come out.
+fn behind() -> Lobby {
+    let (mut l, _) = lobby("Wren");
+    list(&mut l);
+    let release = |id: &str, day: u8| Release {
+        id: id.into(),
+        prerelease: false,
+        published: format!("2026-12-{day}T12:00:00Z"),
+        asset: Some(Asset {
+            name: "btm".into(),
+            url: "https://example.invalid".into(),
+            size: 7_400_000,
+            sha256: [0; 32],
+        }),
+        mods: None,
+    };
+    let all = vec![release("v0.3.0", 25), release("v0.2.0", 20)];
+    l.update(Msg::LookedForBtm(Ok(Arc::new(all))));
+    l
+}
+
+#[test]
+#[ignore = "draws pictures"]
+fn shots_of_a_newer_btm() {
+    let mut l = behind();
+    shot("btm-news", "Lagoon", WIDE, &l);
+    shot("btm-news-narrow", "Frost", Size::new(360.0, 640.0), &l);
+    l.update(Msg::Tab(Tab::Settings));
+    shot("btm-settings", "Rust", Size::new(860.0, 1300.0), &l);
+}
+
+#[test]
+fn the_line_about_a_newer_btm_leads_to_its_notes_and_downloads_it() {
+    let l = behind();
+    let press = |label: &str| {
+        let mut ui = Simulator::with_size(iced::Settings::default(), WIDE, ui::view(&l));
+        ui.click(label).unwrap();
+        ui.into_messages().collect::<Vec<Msg>>()
+    };
+    let notes = "https://github.com/ozgb/btm/releases/tag/v0.3.0";
+    let sent = press("Release notes");
+    assert!(matches!(&sent[..], [Msg::Link(LinkMsg::Ask(to))] if to == notes));
+    let sent = press("Download now");
+    assert!(matches!(&sent[..], [Msg::DownloadBtm(id)] if id == "v0.3.0"));
 }
 
 #[test]

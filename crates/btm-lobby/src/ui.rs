@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use btm_lobby::btm_config::{Kind, Setting, Value};
+use btm_lobby::builds::release_page;
 use btm_lobby::colors::{COLORS, NAMES};
 use btm_lobby::conflicts::Conflict;
 use btm_lobby::fetch::LinkedMod;
@@ -1045,6 +1046,9 @@ fn games(lobby: &Lobby, narrow: bool) -> Element<'_, Msg> {
     let mut col = column![];
     if let Some(d) = download_line(lobby, false) {
         col = col.push(theme::news(d, narrow));
+    }
+    if let Some(btm) = newer_btm(lobby, narrow) {
+        col = col.push(theme::news(btm, narrow));
     }
     if let Some(updates) = mod_updates(lobby) {
         col = col.push(theme::news(updates, narrow));
@@ -2266,7 +2270,7 @@ fn notify_setting(lobby: &Lobby, narrow: bool) -> Option<Element<'static, Msg>> 
             .label("Notify me when I'm in another window")
             .on_toggle(Msg::Notifications),
         small(
-            "Of messages, players who join or ask to, friends' new games and updates of your mods. Not while you play."
+            "Of messages, players who join or ask to, friends' new games, updates of your mods and new versions of btm. Not while you play."
         ),
     ]
     .spacing(4.0);
@@ -2323,6 +2327,11 @@ fn settings(lobby: &Lobby, narrow: bool) -> Element<'_, Msg> {
         Some(d) => d,
         None => newest_button(lobby),
     });
+    builds = builds.push(
+        checkbox(lobby.settings().check_btm)
+            .label("Look for a newer btm every hour (GitHub sees your IP address)")
+            .on_toggle(Msg::LookForBtm),
+    );
     let chosen = lobby.settings().world.as_str();
     let mut options = vec![WorldOpt("")];
     options.extend(WORLDS.iter().map(|w| WorldOpt(w.name)));
@@ -2391,6 +2400,34 @@ fn settings(lobby: &Lobby, narrow: bool) -> Element<'_, Msg> {
         strip(rest, narrow).padding([GAP * 2.0, 0.0]),
     ]
     .into()
+}
+
+/// The newer release of btm, when there is one and no btm is downloading.
+fn newer_btm(lobby: &Lobby, narrow: bool) -> Option<Element<'_, Msg>> {
+    let (new, mine) = lobby.newer_btm()?;
+    if lobby.download().is_some() {
+        return None;
+    }
+    let mb = new.asset.as_ref().map_or(0, |a| a.size) as f64 / 1e6;
+    let notes = LinkMsg::Ask(release_page(&new.id));
+    let says = column![
+        text(format!("btm {} is out. You have {mine}.", new.id)),
+        small(format!("Downloads {mb:.1} MB from GitHub.")),
+    ]
+    .width(Fill);
+    let buttons = row![
+        quiet("Release notes").on_press(Msg::Link(notes)),
+        quiet("Download now").on_press(Msg::DownloadBtm(new.id.clone())),
+    ]
+    .spacing(GAP * 2.0);
+    Some(if narrow {
+        column![says, buttons].spacing(GAP).into()
+    } else {
+        row![says, buttons]
+            .spacing(GAP * 2.0)
+            .align_y(Alignment::Center)
+            .into()
+    })
 }
 
 /// Which installed mods have a newer version, when some do.
@@ -3194,10 +3231,12 @@ fn publish_form<'a>(lobby: &Lobby, f: &'a PublishForm, narrow: bool) -> Element<
         .publish_updates()
         .filter(|_| f.by_hand || f.changes_id)
     {
-        col = col.push(text(format!(
-            "This updates your mod {}.",
-            old.title.trim_end()
-        )));
+        let title = old.title.trim_end();
+        col = col.push(text(if old.is_withdrawn {
+            format!("This lists your mod {title} again, which you took down.")
+        } else {
+            format!("This updates your mod {title}.")
+        }));
     }
     if let Some(warning) = lobby.publish_warning() {
         col = col.push(text(warning).style(text::warning));
@@ -3261,6 +3300,10 @@ fn topic_choice(f: &PublishForm) -> Element<'static, Msg> {
 fn publish_as<'a>(lobby: &Lobby, f: &PublishForm) -> Element<'a, Msg> {
     let id = &f.mod_id;
     let says = match lobby.publish_updates() {
+        Some(old) if old.is_withdrawn => {
+            let title = old.title.trim_end();
+            format!("Lists your mod {title} again, which you took down (id {id})")
+        }
         Some(old) => format!("Updates your mod {} (id {id})", old.title.trim_end()),
         None if lobby.knows_own_mods() => format!("New mod, with the id {id}"),
         None => format!("Published with the id {id}"),

@@ -786,7 +786,7 @@ impl Lobby {
         let listing = listings.find(|l| l.author == named.author && l.mod_id == *id);
         if let Some(listing) = listing {
             for c in &mut out {
-                c.latest = c.digest == listing.digest;
+                c.latest = listing.latest.is_some_and(|l| l.digest == c.digest);
             }
         }
         out
