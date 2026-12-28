@@ -15,11 +15,14 @@ use lobby_core::mods::{Digest, RoomMod, TOPICS_MAX, Topic};
 
 use super::profile::person_link;
 use super::selectable::selectable;
-use super::{comments, description, mod_author, mod_title, top};
+use super::{comments, description, dialog, mod_author, mod_title, top};
 use crate::theme::{
-    self, GAP, PAD, Tone, badge, button, checkbox, empty, heading, pick_list, quiet, small, strip,
-    text_input,
+    self, GAP, PAD, Tone, badge, button, checkbox, empty, gap, heading, pick_list, quiet, small,
+    strip, text_input,
 };
+
+/// The name field of a pack to save, which has the focus once its window opens.
+pub const NAME_INPUT: &str = "pack-name-input";
 
 fn act(m: PackMsg) -> Msg {
     Msg::Packs(m)
@@ -48,14 +51,57 @@ fn held_by(mods: &[RoomMod]) -> String {
     )
 }
 
-/// "Bookmark mods", or the name of the pack that has these mods already.
+/// The button that bookmarks these mods, or the name of the pack that has them already.
 pub(super) fn bookmark(lobby: &Lobby, mods: &[RoomMod], of: ModsOf) -> Element<'static, Msg> {
     match lobby.bookmarked(mods) {
-        Some(p) => small(format!("Bookmarked: {}", p.name)).into(),
-        None => quiet("Bookmark mods")
-            .on_press(act(PackMsg::Bookmark(of)))
-            .into(),
+        Some(p) => theme::bookmarked(format!("Bookmarked: {}", p.name)),
+        None => theme::bookmark(act(PackMsg::Bookmark(of))),
     }
+}
+
+/// The window that asks for the name of a pack to save, over everything else.
+pub(super) fn modal(lobby: &Lobby) -> Option<Element<'_, Msg>> {
+    let s = lobby.pack_to_save()?;
+    let there = lobby.pack_of_that_name();
+    let (title, label) = match (s.is_bookmark, there) {
+        (true, _) => ("Bookmark mods", "Bookmark"),
+        (false, None) => ("Save as pack", "Save pack"),
+        (false, Some(_)) => ("Save as pack", "Replace pack"),
+    };
+    let note = there.map(|p| {
+        if s.is_bookmark {
+            small("You have a pack of this name, so this one gets a number after it.")
+        } else {
+            text(format!(
+                "You have the pack {} already. This replaces its mods.",
+                p.name
+            ))
+            .style(text::warning)
+        }
+    });
+    let save = (!s.name.trim().is_empty()).then(|| act(PackMsg::Save));
+    let card = column![
+        heading(title, theme::NAME),
+        text(format!(
+            "Saves {} as a mod pack, to load again later.",
+            held_by(&s.mods)
+        )),
+        text_input("Name for the mod pack", &s.name)
+            .id(NAME_INPUT)
+            .on_input(|v| act(PackMsg::Name(v)))
+            .on_submit_maybe(save.clone()),
+    ]
+    .push(note)
+    .push(
+        row![
+            quiet("Cancel").on_press(act(PackMsg::CloseSave)),
+            gap(),
+            button(label).on_press_maybe(save),
+        ]
+        .spacing(GAP)
+        .align_y(Alignment::Center),
+    );
+    Some(dialog(card, act(PackMsg::CloseSave)))
 }
 
 /// The question over the mods page or a game's mods, with its two answers.
@@ -72,11 +118,6 @@ fn question(lobby: &Lobby) -> Option<Element<'static, Msg>> {
                 held_by(mods)
             );
             (says, "Load it")
-        }
-        Question::Replace => {
-            let p = lobby.pack_to_replace()?;
-            let says = format!("Replace what {} has with this game's mods?", p.name);
-            (says, "Replace it")
         }
         Question::Delete(at) => {
             let p = lobby.packs().iter().find(|p| p.at() == *at)?;
@@ -110,13 +151,11 @@ fn question(lobby: &Lobby) -> Option<Element<'static, Msg>> {
 
 /// Loading saved mods into the game, and saving the game's own.
 pub(super) fn game_packs(lobby: &Lobby, edit: bool) -> Option<Element<'_, Msg>> {
-    let asked = lobby.pack_question();
-    let here = match asked {
-        Some(Question::Load(_)) => edit,
-        Some(Question::Replace) => true,
-        _ => false,
-    };
-    if here && let Some(q) = question(lobby) {
+    let asked = matches!(lobby.pack_question(), Some(Question::Load(_)));
+    if edit
+        && asked
+        && let Some(q) = question(lobby)
+    {
         return Some(q);
     }
     let mods = lobby.room_mods().unwrap_or_default();
@@ -139,20 +178,9 @@ pub(super) fn game_packs(lobby: &Lobby, edit: bool) -> Option<Element<'_, Msg>> 
     }
     let mut save = row![].spacing(GAP * 2.0).align_y(Alignment::Center);
     if !mods.is_empty() {
-        let named = !lobby.pack_name().trim().is_empty();
-        let label = if lobby.pack_to_replace().is_some() {
-            "Replace pack"
-        } else {
-            "Save as pack"
-        };
         save = save
             .push(bookmark(lobby, mods, ModsOf::Game))
-            .push(
-                text_input("Name for a mod pack", lobby.pack_name())
-                    .on_input(|s| act(PackMsg::Name(s)))
-                    .width(200),
-            )
-            .push(quiet(label).on_press_maybe(named.then(|| act(PackMsg::Save))));
+            .push(quiet("Save as pack").on_press(act(PackMsg::SaveGame)));
     }
     let load = (edit && saved).then(|| load.wrap());
     let save = (!mods.is_empty()).then(|| save.wrap());
@@ -438,7 +466,7 @@ pub(super) fn list(lobby: &Lobby, narrow: bool) -> Element<'_, Msg> {
         };
         col = col.push(empty(
             says,
-            "Press Bookmark mods next to the mods of a game to make one.",
+            "Press Bookmark next to the mods of a game to make one.",
             narrow,
         ));
     }

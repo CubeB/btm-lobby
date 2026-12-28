@@ -62,6 +62,7 @@ const CHAT_SHOWN: usize = 60;
 const DIALOG: f32 = 520.0;
 pub const CHAT_INPUT: &str = "chat-input";
 pub const PAGE: &str = "page";
+pub const PACK_NAME: &str = packs::NAME_INPUT;
 /// The first run's name field, which has the focus from the start.
 pub const SETUP_NAME: &str = "setup-name";
 /// A window less wide than this stacks its rows.
@@ -286,6 +287,7 @@ fn window(lobby: &Lobby, size: Size) -> Element<'_, Msg> {
         }
     ]]
     .push(backup::modal(lobby))
+    .push(packs::modal(lobby))
     .push(links::modal(lobby))
     .into()
 }
@@ -3418,28 +3420,19 @@ fn room_mods(lobby: &Lobby) -> Element<'_, Msg> {
     let warn = rows
         .iter()
         .any(|r| !r.label.followed && !lobby.is_local(&r.label.digest));
-    let options: Vec<ModOpt> = lobby
-        .mods_to_add()
-        .into_iter()
-        .filter(|m| !rows.iter().any(|r| r.label.digest == m.digest))
-        .map(ModOpt)
-        .collect();
     // above the list, so that they stay in place however many mods there are
     if edit {
         // the form is still there on the way back
         let browse = button("Browse mods").on_press(Msg::Tab(Tab::Mods));
-        let quick = (!options.is_empty()).then(|| {
-            pick_list(options, None::<ModOpt>, |o| act(ModMsg::Add(o.0.digest)))
-                .placeholder("Or add one you have")
-                .width(280)
-        });
-        let none = (count == 0 && quick.is_none()).then(|| small("None yet"));
+        let none = (count == 0).then(|| small("None yet"));
         let outdated = rows.iter().filter(|r| r.newer.is_some()).count();
-        let update = (outdated > 0)
-            .then(|| quiet(format!("Update all ({outdated})")).on_press(act(ModMsg::Update(None))));
+        let update = (outdated > 0).then(|| {
+            button(text(format!("Update all ({outdated})")))
+                .style(button::accept)
+                .on_press(act(ModMsg::Update(None)))
+        });
         col = col.push(
             row![browse.style(button::accept)]
-                .push(quick)
                 .push(update)
                 .push(none)
                 .spacing(GAP * 2.0)
@@ -3573,7 +3566,9 @@ fn room_mod_row(
     }
     let update = r.newer.map(|new| {
         let label = format!("Update to {}", new.version);
-        quiet(label.trim_end().to_string()).on_press(act(ModMsg::Update(Some(r.label.digest))))
+        button(text(label.trim_end().to_string()))
+            .style(button::accept)
+            .on_press(act(ModMsg::Update(Some(r.label.digest))))
     });
     let about = row![mod_author(lobby, &r.label)]
         .push(update)

@@ -23,7 +23,7 @@ use btm_lobby::lobby::dms::{DmEffect, DmMsg};
 use btm_lobby::lobby::install::InstallMsg;
 use btm_lobby::lobby::links::LinkMsg;
 use btm_lobby::lobby::mods::{ModEffect, ModFilter, ModMsg, ModScan};
-use btm_lobby::lobby::packs::{PackEffect, PackMsg, Question, Source};
+use btm_lobby::lobby::packs::{ModsOf, PackEffect, PackMsg, Question, Source};
 use btm_lobby::lobby::profile::ProfileMsg;
 use btm_lobby::lobby::readme::ReadmeMsg;
 use btm_lobby::lobby::{JoinRule, NetInfo, Session, Tab};
@@ -1474,6 +1474,24 @@ fn shots_of_mod_updates() {
     }
     pass(&mut pair, 0, Msg::RoomRules(true));
     shot("room-mod-updates", "Rust", WIDE, &pair[0].0);
+    pass(&mut pair, 0, Msg::Packs(PackMsg::Bookmark(ModsOf::Game)));
+    shot("room-bookmark", "Rust", WIDE, &pair[0].0);
+    let mods = pair[0].0.room_mods().unwrap().to_vec();
+    let pack = Pack::named("Friday four-way", mods, &[]).unwrap();
+    pass(&mut pair, 0, Msg::Packs(PackMsg::CloseSave));
+    pass(&mut pair, 0, Msg::Packs(PackMsg::Saved(vec![pack], None)));
+    pass(&mut pair, 0, Msg::Packs(PackMsg::SaveGame));
+    shot("room-save-pack", "Rust", WIDE, &pair[0].0);
+    let name = "Friday four-way".to_string();
+    pass(&mut pair, 0, Msg::Packs(PackMsg::Name(name)));
+    shot("room-replace-pack", "Rust", WIDE, &pair[0].0);
+    shot(
+        "room-replace-pack-narrow",
+        "Frost",
+        Size::new(360.0, 640.0),
+        &pair[0].0,
+    );
+    pass(&mut pair, 0, Msg::Packs(PackMsg::CloseSave));
     shot(
         "room-mod-updates-narrow",
         "Frost",

@@ -7291,8 +7291,10 @@ fn a_pack_is_saved_from_a_room_and_loaded_into_it() {
     ] {
         w.send(hk, Msg::Mods(m));
     }
-    w.send(hk, Msg::Packs(PackMsg::Save));
     w.take(&hk);
+    w.send(hk, Msg::Packs(PackMsg::SaveGame));
+    w.send(hk, Msg::Packs(PackMsg::Save));
+    assert!(w.take(&hk).is_empty(), "it has no name yet");
     w.send(hk, Msg::Packs(PackMsg::Name("Friday".into())));
     w.send(hk, Msg::Packs(PackMsg::Save));
     let packs = packs_after(&w.take(&hk));
@@ -7300,11 +7302,21 @@ fn a_pack_is_saved_from_a_room_and_loaded_into_it() {
     assert_eq!(packs[0].mods, saved);
     let id = packs[0].id.clone();
     w.send(hk, Msg::Packs(PackMsg::Saved(packs, None)));
-    assert_eq!(w.get(&hk).pack_name(), "");
-    w.send(hk, Msg::Packs(PackMsg::Name("friday".into())));
-    assert!(w.get(&hk).pack_to_replace().is_some());
+    assert!(w.get(&hk).pack_to_save().is_none(), "the window closes");
 
     w.send(hk, Msg::Mods(ModMsg::Remove(1)));
+    w.send(hk, Msg::Packs(PackMsg::SaveGame));
+    w.send(hk, Msg::Packs(PackMsg::Name("friday".into())));
+    assert!(w.get(&hk).pack_of_that_name().is_some());
+    w.take(&hk);
+    w.send(hk, Msg::Packs(PackMsg::Save));
+    let replaced = packs_after(&w.take(&hk));
+    assert_eq!((&replaced[0].id, replaced[0].mods.len()), (&id, 1));
+    w.send(hk, Msg::Packs(PackMsg::SaveGame));
+    w.send(hk, Msg::Packs(PackMsg::CloseSave));
+    w.send(hk, Msg::Packs(PackMsg::Save));
+    assert!(w.take(&hk).is_empty(), "nothing after Cancel");
+
     w.send(hk, Msg::Packs(PackMsg::Pick(own(id.clone()))));
     assert_eq!(digests(w.get(&hk)), [cobs.digest], "asks first");
     w.send(hk, Msg::Packs(PackMsg::Answer(false)));
@@ -7612,11 +7624,16 @@ fn the_mods_of_a_match_are_kept_and_played_again_by_a_guest() {
     assert_eq!((r.title, r.host, &r.mods), (title.clone(), Some(hk), &mods));
     assert_eq!(guest.last_match_mods(), Some(&mods[..]));
 
-    does(guest, PackMsg::Bookmark(ModsOf::LastMatch));
-    assert_eq!(guest.packs()[0].name, title);
-    assert!(guest.bookmarked(&mods).is_some());
-    let again = guest.update(pack(PackMsg::Bookmark(ModsOf::LastMatch)));
-    assert!(again.is_empty(), "it is there already");
+    let there = Pack::named(&title, vec![RoomMod::new(Digest([9; 32]))], &[]).unwrap();
+    guest.update(pack(PackMsg::Saved(vec![there], None)));
+    guest.update(pack(PackMsg::Bookmark(ModsOf::LastMatch)));
+    assert_eq!(guest.pack_to_save().unwrap().name, title, "filled in");
+    does(guest, PackMsg::Save);
+    let bookmark = guest.bookmarked(&mods).unwrap();
+    assert_eq!(bookmark.name, format!("{title} 2"), "it replaces nothing");
+    assert_eq!(guest.packs().len(), 2);
+    guest.update(pack(PackMsg::Bookmark(ModsOf::LastMatch)));
+    assert!(guest.pack_to_save().is_none(), "it is there already");
 
     guest.update(pack(PackMsg::PlayAgain));
     assert_eq!(guest.page(), Page::Games);
@@ -7959,7 +7976,8 @@ fn a_mod_installed_for_a_pack_keeps_the_publisher_the_pack_names() {
     l.update(got(token, &keys));
     l.update(Msg::OpenHostForm);
     l.update(Msg::Mods(ModMsg::Add(keys.digest)));
-    does(&mut l, PackMsg::Bookmark(ModsOf::Game));
+    l.update(pack(PackMsg::Bookmark(ModsOf::Game)));
+    does(&mut l, PackMsg::Save);
     let mine = l.packs().iter().find(|p| p.by.is_none()).unwrap();
     assert_eq!(mine.events.get(&keys.digest), Some(&bobs.id));
 }
