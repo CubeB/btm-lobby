@@ -3428,9 +3428,13 @@ fn room_mods(lobby: &Lobby) -> Element<'_, Msg> {
                 .width(280)
         });
         let none = (count == 0 && quick.is_none()).then(|| small("None yet"));
+        let outdated = rows.iter().filter(|r| r.newer.is_some()).count();
+        let update = (outdated > 0)
+            .then(|| quiet(format!("Update all ({outdated})")).on_press(act(ModMsg::Update(None))));
         col = col.push(
             row![browse.style(button::accept)]
                 .push(quick)
+                .push(update)
                 .push(none)
                 .spacing(GAP * 2.0)
                 .align_y(Alignment::Center)
@@ -3561,7 +3565,15 @@ fn room_mod_row(
             .push(step("Later", at + 1 < count, ModMsg::MoveDown(at)))
             .push(step("Remove", true, ModMsg::Remove(at)));
     }
-    let mut col = column![line, mod_author(lobby, &r.label)].spacing(4.0);
+    let update = r.newer.map(|new| {
+        let label = format!("Update to {}", new.version);
+        quiet(label.trim_end().to_string()).on_press(act(ModMsg::Update(Some(r.label.digest))))
+    });
+    let about = row![mod_author(lobby, &r.label)]
+        .push(update)
+        .spacing(GAP * 2.0)
+        .align_y(Alignment::Center);
+    let mut col = column![line, about.wrap()].spacing(4.0);
     let (own, shared): (Vec<_>, Vec<_>) = r.settings.into_iter().partition(|s| s.own);
     for s in shared {
         col = col.push(mod_setting(at, s, edit));

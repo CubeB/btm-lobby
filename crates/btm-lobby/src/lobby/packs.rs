@@ -552,26 +552,34 @@ impl Lobby {
         self.open_prompt_for(missing, name, mods)
     }
 
+    /// Takes away the settings that the mod doesn't take, and says which of the room's those were.
+    pub(super) fn fit_settings(&self, m: &mut RoomMod) -> Vec<String> {
+        let mut left_out = Vec::new();
+        let Some(manifest) = self.installed_mod(&m.digest).map(|i| i.manifest.clone()) else {
+            return left_out;
+        };
+        // a pack made for playing alone has the settings that no room sends
+        let single = self.is_single_form();
+        let own = manifest.client_settings.iter().filter(|_| single);
+        let known: Vec<_> = manifest.settings.iter().chain(own).collect();
+        m.settings.retain(|name, value| {
+            let ok = known
+                .iter()
+                .any(|s| s.name == *name && s.kind.accepts(value));
+            if !ok && !manifest.client_settings.iter().any(|s| s.name == *name) {
+                left_out.push(format!("{name} of {}", manifest.name));
+            }
+            ok
+        });
+        left_out
+    }
+
     pub(super) fn put_mods(&mut self, name: &str, list: &[RoomMod]) -> Vec<Effect> {
         let single = self.is_single_form();
         let mut left_out = Vec::new();
         let mut mods: Vec<RoomMod> = list.iter().filter(|m| m.bans.is_empty()).cloned().collect();
         for m in &mut mods {
-            let Some(manifest) = self.installed_mod(&m.digest).map(|i| i.manifest.clone()) else {
-                continue;
-            };
-            // a pack made for playing alone has the settings that no room sends
-            let own = manifest.client_settings.iter().filter(|_| single);
-            let known: Vec<_> = manifest.settings.iter().chain(own).collect();
-            m.settings.retain(|name, value| {
-                let ok = known
-                    .iter()
-                    .any(|s| s.name == *name && s.kind.accepts(value));
-                if !ok && !manifest.client_settings.iter().any(|s| s.name == *name) {
-                    left_out.push(format!("{name} of {}", manifest.name));
-                }
-                ok
-            });
+            left_out.extend(self.fit_settings(m));
         }
         let bans = list.iter().flat_map(|m| m.bans.iter().cloned());
         let bans: BTreeSet<String> = bans.collect();

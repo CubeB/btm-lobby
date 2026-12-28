@@ -3591,8 +3591,17 @@ fn takes_mods(w: &mut World, pk: PublicKey) {
 
 /// The events of a mod `author` publishes, its listing and its version.
 fn published(author: &Identity, m: &InstalledMod, at: u64) -> (ModListing, ModVersion) {
+    published_as("keys", author, m, at)
+}
+
+fn published_as(
+    id: &str,
+    author: &Identity,
+    m: &InstalledMod,
+    at: u64,
+) -> (ModListing, ModVersion) {
     let draft = ModDraft {
-        mod_id: "keys".into(),
+        mod_id: id.into(),
         digest: m.digest,
         size: 1,
         name: m.manifest.name.clone(),
@@ -9262,4 +9271,167 @@ fn the_mods_page_doesnt_put_off_reading_the_follows() {
     l.update(Msg::Tab(Tab::Mods));
     let fx = l.update(Msg::Tick(NOW + 5 * 60));
     assert!(kinds(&fx).contains(&"follows"), "{fx:?}");
+}
+
+/// A mod that has other settings than those of `a_mod`.
+fn without_fog(name: &str, version: &str) -> InstalledMod {
+    let json = format!(
+        r#"{{"format": 1, "name": "{name}", "version": "{version}", "parts": [], "settings": [
+            {{"name": "speed", "type": "int", "default": 5, "min": 1, "max": 9}}]}}"#
+    );
+    InstalledMod {
+        digest: sha256(json.as_bytes()),
+        manifest: Arc::new(btm_lobby::manifest::read_checked(json.as_bytes()).unwrap()),
+    }
+}
+
+/// What a lobby hears once Ann, whom the player follows, has a newer version of each installed
+/// mod: `mods` has the id, the installed version and the new one.
+fn anns_updates(ann: &Identity, mods: &[(&str, &InstalledMod, &InstalledMod)]) -> Vec<Msg> {
+    let old =
+        |(id, old, _): &(&str, &InstalledMod, &InstalledMod)| published_as(id, ann, old, NOW - 9).1;
+    let new = mods
+        .iter()
+        .map(|(id, _, new)| published_as(id, ann, new, NOW));
+    let (listings, versions): (Vec<_>, Vec<_>) = new.unzip();
+    let keys = mods.iter().map(|(id, ..)| ModKey {
+        author: ann.public_key(),
+        id: (*id).into(),
+    });
+    vec![
+        Msg::Follows(Ok(vec![ann.public_key()])),
+        Msg::Mods(ModMsg::Publishers {
+            digests: mods.iter().map(|(_, m, _)| m.digest).collect(),
+            result: Ok((mods.iter().map(old).collect(), true)),
+        }),
+        Msg::Mods(ModMsg::Updates {
+            mods: keys.collect(),
+            result: Ok((listings, versions)),
+        }),
+    ]
+}
+
+/// The newest version each mod of the game can be updated to.
+fn newer(l: &Lobby) -> Vec<Option<Digest>> {
+    let rows = l.room_mod_rows().into_iter();
+    rows.map(|r| r.newer.map(|n| n.digest)).collect()
+}
+
+#[test]
+fn the_host_updates_all_mods_of_the_room_in_one_change() {
+    let (mut w, hk, gk) = seated();
+    let ann = Identity::generate();
+    let [keys, keys2] = ["1", "2"].map(|v| a_mod("Keys", v));
+    let [cobs, cobs2] = ["1", "2"].map(|v| a_mod("Cobs", v));
+    let other = a_mod("Other", "1");
+    w.send(hk, scanned(&[&keys, &other, &cobs]));
+    for m in [&keys, &other, &cobs] {
+        w.send(hk, Msg::Mods(ModMsg::Add(m.digest)));
+    }
+    w.send(hk, Msg::Mods(ModMsg::Set(0, "speed".into(), "7".into())));
+    // the room's change has the store read again
+    w.send(hk, scanned(&[&keys, &other, &cobs]));
+    for m in anns_updates(&ann, &[("keys", &keys, &keys2), ("cobs", &cobs, &cobs2)]) {
+        w.send(hk, m.clone());
+        w.send(gk, m);
+    }
+    assert_eq!(
+        newer(w.get(&hk)),
+        [Some(keys2.digest), None, Some(cobs2.digest)]
+    );
+    assert_eq!(newer(w.get(&gk)), [None; 3], "only the host");
+    w.take(&gk);
+    w.send(gk, Msg::Mods(ModMsg::Update(None)));
+    assert!(w.take(&gk).is_empty());
+
+    let rev = |w: &World| match w.get(&hk).session() {
+        Session::Host(h) => h.room.as_ref().unwrap().mods_rev(),
+        s => panic!("{s:?}"),
+    };
+    let before = rev(&w);
+    w.take(&hk);
+    w.send(hk, Msg::Mods(ModMsg::Update(None)));
+    let token = match &w.take(&hk)[..] {
+        [
+            Effect::Mods(ModEffect::LookUp {
+                token,
+                digests,
+                first,
+                ..
+            }),
+        ] => {
+            assert_eq!(digests, &[keys2.digest, cobs2.digest]);
+            assert_eq!(*first, Some(ann.public_key()));
+            *token
+        }
+        other => panic!("{other:?}"),
+    };
+    let found = [("keys", &keys2), ("cobs", &cobs2)]
+        .map(|(id, m)| fetch_of(m.digest, vec![published_as(id, &ann, m, NOW).1]));
+    let result = Ok(found.to_vec());
+    w.send(hk, Msg::Mods(ModMsg::LookedUp { token, result }));
+    w.send(hk, Msg::Mods(ModMsg::Confirm));
+    w.send(hk, got(token, &keys2));
+    assert_eq!(rev(&w), before, "not before all are there");
+    w.send(hk, got(token, &cobs2));
+    assert_eq!(rev(&w), before + 1);
+    let new = [keys2.digest, other.digest, cobs2.digest];
+    assert_eq!(digests(w.get(&hk)), new);
+    assert_eq!(digests(w.get(&gk)), new);
+    let mods = w.get(&hk).room_mods().unwrap();
+    assert_eq!(mods[0].settings["speed"], "7", "the settings stay");
+    assert_eq!(newer(w.get(&hk)), [None; 3]);
+}
+
+#[test]
+fn one_mod_of_the_form_is_updated_without_the_settings_it_lost() {
+    let ann = Identity::generate();
+    let (keys, keys2) = (a_mod("Keys", "1"), without_fog("Keys", "2"));
+    let [cobs, cobs2] = ["1", "2"].map(|v| a_mod("Cobs", v));
+    let (mut l, _) = ready("Me");
+    l.update(scanned(&[&keys, &cobs]));
+    for m in anns_updates(&ann, &[("keys", &keys, &keys2), ("cobs", &cobs, &cobs2)]) {
+        l.update(m);
+    }
+    l.update(Msg::OpenHostForm);
+    l.update(Msg::Mods(ModMsg::Add(cobs.digest)));
+    l.update(Msg::Mods(ModMsg::Add(keys.digest)));
+    l.update(Msg::Mods(ModMsg::Set(1, "speed".into(), "7".into())));
+    l.update(Msg::Mods(ModMsg::Set(1, "fog".into(), "0".into())));
+
+    let token = looking_up(&l.update(Msg::Mods(ModMsg::Update(Some(keys.digest)))));
+    assert!(l.mod_prompt().is_some(), "on the page of the form");
+    l.update(Msg::Mods(ModMsg::ClosePrompt));
+    l.update(got(token, &keys2));
+    assert_eq!(digests(&l), [cobs.digest, keys.digest], "it was cancelled");
+
+    // it is here now, so there is nothing to ask
+    assert_eq!(newer(&l), [Some(cobs2.digest), Some(keys2.digest)]);
+    l.update(Msg::Mods(ModMsg::Update(Some(keys.digest))));
+    assert!(l.mod_prompt().is_none());
+    assert_eq!(digests(&l), [cobs.digest, keys2.digest]);
+    let settings = &l.room_mods().unwrap()[1].settings;
+    assert_eq!(settings.len(), 1);
+    assert_eq!(settings["speed"], "7");
+    assert!(l.notice().unwrap().contains("fog of Keys"));
+}
+
+#[test]
+fn an_update_goes_with_the_form_it_was_for() {
+    let ann = Identity::generate();
+    let [keys, keys2] = ["1", "2"].map(|v| a_mod("Keys", v));
+    let (mut l, _) = ready("Me");
+    l.update(scanned(&[&keys]));
+    for m in anns_updates(&ann, &[("keys", &keys, &keys2)]) {
+        l.update(m);
+    }
+    l.update(Msg::OpenHostForm);
+    l.update(Msg::Mods(ModMsg::Add(keys.digest)));
+    let token = looking_up(&l.update(Msg::Mods(ModMsg::Update(None))));
+    confirm(&mut l, token, &keys2);
+    l.update(Msg::CloseHostForm);
+    l.update(Msg::OpenSinglePlayer);
+    l.update(Msg::Mods(ModMsg::Add(keys.digest)));
+    l.update(got(token, &keys2));
+    assert_eq!(digests(&l), [keys.digest], "another game");
 }

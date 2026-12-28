@@ -513,7 +513,11 @@ fn discovered(pair: &mut [(Lobby, PublicKey); 2], at: usize, fx: &[Effect]) {
 /// A host and a guest in a room with `seats` seats, and one more player asking to join when
 /// `asking`.
 fn room(seats: usize) -> [(Lobby, PublicKey); 2] {
-    let mut pair = [lobby("Vesper"), lobby("Tessellate")];
+    room_of([lobby("Vesper"), lobby("Tessellate")], seats)
+}
+
+/// A room of the first of these lobbies with the second in it.
+fn room_of(mut pair: [(Lobby, PublicKey); 2], seats: usize) -> [(Lobby, PublicKey); 2] {
     let host = pair[0].1;
     pass(&mut pair, 0, Msg::OpenHostForm);
     for m in [
@@ -1447,6 +1451,35 @@ fn shots_of_mod_updates() {
     shot("games-mod-updates-narrow", "Frost", narrow, &l);
     l.update(Msg::Mods(ModMsg::ShowUpdates));
     shot("mods-updates", "Rust", WIDE, &l);
+
+    let mut pair = room_of(
+        [
+            {
+                let l = outdated(&["Hotkeys", "Christmas", "Snowman"]);
+                let me = l.me();
+                (l, me)
+            },
+            lobby("Tessellate"),
+        ],
+        3,
+    );
+    let installed: Vec<Digest> = pair[0]
+        .0
+        .installed_mods()
+        .iter()
+        .map(|m| m.digest)
+        .collect();
+    for d in &installed[..2] {
+        pass(&mut pair, 0, Msg::Mods(ModMsg::Add(*d)));
+    }
+    pass(&mut pair, 0, Msg::RoomRules(true));
+    shot("room-mod-updates", "Rust", WIDE, &pair[0].0);
+    shot(
+        "room-mod-updates-narrow",
+        "Frost",
+        Size::new(360.0, 900.0),
+        &pair[0].0,
+    );
 }
 
 /// The line about newer versions leads to them.
